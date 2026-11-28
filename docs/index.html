@@ -6,6 +6,7 @@
   <title>Safe Your Eyes</title>
   <meta name="description" content="A small open-source Rust app for Windows, macOS and Linux that reminds you to rest your eyes.">
   <meta name="color-scheme" content="light dark">
+  <meta name="text-scale" content="scale">
   <link rel="icon" type="image/png" sizes="32x32" href="assets/favicon-32.png">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <meta property="og:type" content="website">
@@ -34,31 +35,32 @@
       :root {
         color-scheme: light dark;
 
-        --bg-body: #FAEBDA;
-        --bg-surface: #FBF1E1;
-        --bg-muted: #F3DFC8;
-        --text-primary: #261101;
-        --text-secondary: #5B4C3B;
-        --text-accent: #A84A24;
-        --focus-ring: #A84A24;
-        --accent: #EF8F63;
-        --on-accent: #261101;
-        --border: #5B4C3B22;
-        --border-emphasized: #DFCBB5;
-        --overlay-hover: #2611010D;
-        --skeleton: #EBD9C4;
-        --nav-bg: #C3CBB9;
-        --nav-text: #403B26;
-        --pastel-sage: #E2DEC4;
-        --pastel-peach: #FBCBB4;
-        --pastel-butter: #FAE1B5;
-        --pastel-mist: #D2D7DA;
-        --yellow-border: #E5C27D;
-        --green-border: #B8C4A6;
-        --card-border: rgba(91, 76, 59, 0.08);
-        --shadow-low: 0 2px 6px rgba(110, 74, 42, 0.06), 0 8px 20px -6px rgba(110, 74, 42, 0.08);
-        --shadow-med: 0 4px 10px rgba(110, 74, 42, 0.08), 0 12px 28px -8px rgba(110, 74, 42, 0.12);
-        --scrollbar-thumb: #968574;
+        --bg-body: light-dark(#FAEBDA, #18140E);
+        --bg-surface: light-dark(#FBF1E1, #231D16);
+        --bg-muted: light-dark(#F3DFC8, #30261D);
+        --text-primary: light-dark(#261101, #FFFEF7);
+        --text-secondary: light-dark(#5B4C3B, #C2B7B1);
+        --text-accent: light-dark(#A84A24, #F2A57E);
+        --focus-ring: light-dark(#A84A24, #F2A57E);
+        --accent: light-dark(#EF8F63, #EE8F64);
+        --accent-muted: light-dark(#EF8F6333, #EE8F6438);
+        --on-accent: light-dark(#261101, #18140E);
+        --border: light-dark(#5B4C3B22, #3E3831);
+        --border-emphasized: light-dark(#DFCBB5, #52493F);
+        --card-border: light-dark(#5B4C3B14, #FFF0DC14);
+        --overlay-hover: light-dark(#2611010D, #FFFEF70F);
+        --skeleton: light-dark(#EBD9C4, #332B23);
+        --nav-bg: light-dark(#C3CBB9, #29332A);
+        --nav-text: light-dark(#403B26, #FFFEF7);
+        --pastel-sage: light-dark(#E2DEC4, #31392C);
+        --pastel-peach: light-dark(#FBCBB4, #432F28);
+        --pastel-butter: light-dark(#FAE1B5, #443A26);
+        --pastel-mist: light-dark(#D2D7DA, #2B333D);
+        --yellow-border: light-dark(#E5C27D, #C99A44);
+        --green-border: light-dark(#B8C4A6, #5E8C7A);
+        --shadow-low: 0 2px 6px light-dark(rgba(110, 74, 42, 0.06), rgba(0, 0, 0, 0.28)), 0 8px 20px -6px light-dark(rgba(110, 74, 42, 0.08), rgba(0, 0, 0, 0.42)), inset 0 0 0 1px light-dark(transparent, rgba(255, 240, 220, 0.06));
+        --shadow-med: 0 4px 10px light-dark(rgba(110, 74, 42, 0.08), rgba(0, 0, 0, 0.36)), 0 12px 28px -8px light-dark(rgba(110, 74, 42, 0.12), rgba(0, 0, 0, 0.52)), inset 0 0 0 1px light-dark(transparent, rgba(255, 240, 220, 0.09));
+        --scrollbar-thumb: light-dark(#968574, #70655C);
 
         --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
         --radius-inner: 0.5rem;
@@ -71,32 +73,9 @@
         --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
         --motion-duration-fast: 160ms;
 
-        @media (prefers-color-scheme: dark) {
-          --bg-body: #18140E;
-          --bg-surface: #231D16;
-          --bg-muted: #30261D;
-          --text-primary: #FFFEF7;
-          --text-secondary: #C2B7B1;
-          --text-accent: #F2A57E;
-          --focus-ring: #F2A57E;
-          --accent: #EE8F64;
-          --on-accent: #18140E;
-          --border: #3E3831;
-          --border-emphasized: #52493F;
-          --overlay-hover: #FFFEF70F;
-          --skeleton: #332B23;
-          --nav-bg: #29332A;
-          --nav-text: #FFFEF7;
-          --pastel-sage: #31392C;
-          --pastel-peach: #432F28;
-          --pastel-butter: #443A26;
-          --pastel-mist: #2B333D;
-          --yellow-border: #C99A44;
-          --green-border: #5E8C7A;
-          --card-border: rgba(255, 240, 220, 0.08);
-          --shadow-low: 0 2px 6px rgba(0, 0, 0, 0.28), 0 8px 20px -6px rgba(0, 0, 0, 0.42), inset 0 0 0 1px rgba(255, 240, 220, 0.06);
-          --shadow-med: 0 4px 10px rgba(0, 0, 0, 0.36), 0 12px 28px -8px rgba(0, 0, 0, 0.52), inset 0 0 0 1px rgba(255, 240, 220, 0.09);
-          --scrollbar-thumb: #70655C;
+        @media (prefers-contrast: more) {
+          --scrollbar-thumb: var(--text-primary);
+          --border: var(--border-emphasized);
         }
 
         accent-color: var(--accent);
@@ -109,10 +88,16 @@
         margin: 0;
         font-family: var(--font-sans);
         font-size: 0.9375rem;
+        font-size-adjust: from-font;
         line-height: 1.6;
         background-color: var(--bg-body);
         color: var(--text-primary);
         overflow-wrap: break-word;
+      }
+
+      ::selection {
+        background-color: var(--accent-muted);
+        color: var(--text-primary);
       }
 
       h1, h2 {
@@ -493,6 +478,8 @@
       .mist { background-color: var(--pastel-mist); }
 
       .section {
+        content-visibility: auto;
+        contain-intrinsic-size: auto none auto 280px;
         background-color: var(--bg-surface);
         border: 1px solid var(--border);
         border-radius: var(--radius-container);
@@ -563,13 +550,13 @@
         background-color: #FFFEF7;
         border: 1px solid var(--border-emphasized);
         box-shadow: var(--shadow-low);
-        color: #261101;
+        color: var(--text-primary);
         text-decoration: none;
         transition: border-color var(--motion-duration-fast) ease, box-shadow var(--motion-duration-fast) ease;
       }
 
       .qr-card:hover {
-        color: #261101;
+        color: var(--text-primary);
         box-shadow: var(--shadow-med);
       }
 
@@ -578,13 +565,13 @@
         block-size: 8.75rem;
         display: block;
         border-radius: var(--radius-inner);
-        background-color: #EBD9C4;
+        background-color: var(--skeleton);
       }
 
       .qr-card span {
         font-size: 0.8125rem;
         font-weight: 600;
-        color: #5B4C3B;
+        color: var(--text-secondary);
       }
 
       .site-footer {
@@ -636,9 +623,9 @@
             box-shadow var(--motion-duration-fast) ease;
         }
 
-        .btn:active,
-        .download-badge:active,
-        .lang-switch button:active {
+        .btn:active:not(:disabled, [aria-disabled="true"]),
+        .download-badge:active:not(:disabled, [aria-disabled="true"]),
+        .lang-switch button:active:not(:disabled, [aria-disabled="true"]) {
           transform: scale(0.97);
         }
 
@@ -1018,7 +1005,7 @@
         let total = 0;
         let seenLatestTag = latestTag;
         while (url) {
-          const res = await fetch(url);
+          const res = await fetch(url, { priority: 'low' });
           if (!res.ok) throw new Error('HTTP ' + res.status);
           const releases = await res.json();
           const page = countReleaseDownloads(releases);
@@ -1042,7 +1029,7 @@
     (async () => {
       const btn = document.getElementById('download');
       const starCount = document.getElementById('star-count');
-      fetch('https://api.github.com/repos/tunglt1810/safe-your-eyes')
+      fetch('https://api.github.com/repos/tunglt1810/safe-your-eyes', { priority: 'low' })
         .then((r) => r.ok ? r.json() : Promise.reject())
         .then((repo) => {
           starCount.classList.remove('cozy-skeleton');
@@ -1061,7 +1048,7 @@
       const versionEl = document.getElementById('version');
       const versionSkeleton = document.getElementById('version-skeleton');
       const versionLink = document.getElementById('version-link');
-      fetch('https://api.github.com/repos/tunglt1810/safe-your-eyes/releases/latest')
+      fetch('https://api.github.com/repos/tunglt1810/safe-your-eyes/releases/latest', { priority: 'low' })
         .then((r) => r.ok ? r.json() : Promise.reject())
         .then((release) => {
           if (release.tag_name && release.html_url) {

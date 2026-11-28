@@ -414,12 +414,7 @@ impl<C: Clock> Scheduler<C> {
         }
     }
 
-    fn tick_waiting(
-        &mut self,
-        now: u64,
-        current_idle: Option<Duration>,
-        dnd_ctx: Option<&DndContext>,
-    ) -> Vec<SchedulerAction> {
+    fn reset_if_suspended_long(&mut self, now: u64) -> Option<Vec<SchedulerAction>> {
         let now_wall = self.now_wall_secs();
         let mono_elapsed_secs = now.saturating_sub(self.last_waiting_mono_ms) / 1000;
         let wall_elapsed_secs = now_wall.saturating_sub(self.last_waiting_wall_secs);
@@ -433,10 +428,25 @@ impl<C: Clock> Scheduler<C> {
             .and_then(BreakQueue::next_long_duration_secs)
             && suspend_gap_secs > long_dur
         {
+            let mut actions = Vec::new();
+            self.dismiss_pre_break_notification(&mut actions);
             if let Some(queue) = self.queue.as_mut() {
                 queue.skip_long_break();
             }
-            return self.enter_waiting_fresh();
+            actions.extend(self.enter_waiting_fresh());
+            return Some(actions);
+        }
+        None
+    }
+
+    fn tick_waiting(
+        &mut self,
+        now: u64,
+        current_idle: Option<Duration>,
+        dnd_ctx: Option<&DndContext>,
+    ) -> Vec<SchedulerAction> {
+        if let Some(actions) = self.reset_if_suspended_long(now) {
+            return actions;
         }
 
         if now < self.pre_break_at_ms {
@@ -496,6 +506,9 @@ impl<C: Clock> Scheduler<C> {
         current_idle: Option<Duration>,
         dnd_ctx: Option<&DndContext>,
     ) -> Vec<SchedulerAction> {
+        if let Some(actions) = self.reset_if_suspended_long(now) {
+            return actions;
+        }
         if now < self.next_break_at_ms {
             if self.pre_break_notification_active {
                 let remaining_secs = self.next_break_at_ms.saturating_sub(now).div_ceil(1000);
@@ -1318,6 +1331,41 @@ mod tests {
         clock.advance_wall_only(Duration::from_secs(120));
         let actions = sched.tick();
         assert!(!actions.is_empty());
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Short)
+        );
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 900);
+    }
+
+    #[test]
+    fn pre_break_suspend_gap_longer_than_long_duration_resets_cycle() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+
+        for _ in 0..4 {
+            let _ = sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+            let _ = sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Completed));
+        }
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Long)
+        );
+
+        clock.advance_secs(890);
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+
+        // Simulate OS suspend during PreBreak warning: wall clock advances > 60s while monotonic pauses.
+        clock.advance_wall_only(Duration::from_secs(120));
+        let actions = sched.tick();
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, SchedulerAction::DismissNotification))
+        );
         assert_eq!(sched.state(), SchedulerState::Waiting);
         assert_eq!(
             sched.status_snapshot().next_break_type,

@@ -101,9 +101,10 @@ fn is_valid_riff_wav(bytes: &[u8]) -> bool {
         return false;
     }
     let declared = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
-    declared
-        .checked_add(8)
-        .is_some_and(|total| total <= bytes.len())
+    declared >= 4
+        && declared
+            .checked_add(8)
+            .is_some_and(|total| total <= bytes.len())
 }
 
 #[cfg(target_os = "windows")]
@@ -236,6 +237,8 @@ mod tests {
         assert!(!is_valid_riff_wav(b"RIFF\x04\x00\x00\x00WAV"));
         assert!(!is_valid_riff_wav(b"XXXX\x04\x00\x00\x00WAVE"));
         assert!(!is_valid_riff_wav(b"RIFF\x04\x00\x00\x00XXXX"));
+        assert!(!is_valid_riff_wav(b"RIFF\x00\x00\x00\x00WAVE"));
+        assert!(!is_valid_riff_wav(b"RIFF\x03\x00\x00\x00WAVE"));
         assert!(is_valid_riff_wav(b"RIFF\x04\x00\x00\x00WAVE"));
         assert!(!is_valid_riff_wav(b"RIFF\x05\x00\x00\x00WAVE"));
         assert!(!is_valid_riff_wav(b"RIFF\xff\xff\xff\xffWAVE"));

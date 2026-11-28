@@ -457,8 +457,21 @@ pub(crate) fn secondary_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    secondary_button_with_disabled(label, || false, on_press)
+}
+
+pub(crate) fn secondary_button_with_disabled(
+    label: impl IntoReactive<SharedString>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
     button()
-        .on_press(on_press)
+        .disabled(disabled)
+        .on_press(move || {
+            if !disabled() {
+                on_press();
+            }
+        })
         .h(px(36.0))
         .px_4()
         .items_center()

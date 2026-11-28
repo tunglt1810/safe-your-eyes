@@ -57,6 +57,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Verify release tag matches Cargo.toml version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          TAG_VERSION="${RELEASE_TAG#v}"
+          BASE_TAG_VERSION="${TAG_VERSION%%-*}"
+          CARGO_VERSION=$(python3 -c 'import re; m=re.search(r"^version\s*=\s*\"([^\"]+)\"", open("Cargo.toml").read(), re.M); assert m; print(m.group(1))')
+          if [ "$BASE_TAG_VERSION" != "$CARGO_VERSION" ]; then
+            echo "::error::Release tag ($RELEASE_TAG) base version ($BASE_TAG_VERSION) does not match Cargo.toml version ($CARGO_VERSION)"
+            exit 1
+          fi
+
       - name: Install Linux GTK 4 dependencies
         if: runner.os == 'Linux'
         run: |
@@ -72,19 +85,6 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.asset_name }}
-
-      - name: Verify release tag matches Cargo.toml version
-        shell: bash
-        env:
-          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
-        run: |
-          TAG_VERSION="${RELEASE_TAG#v}"
-          BASE_TAG_VERSION="${TAG_VERSION%%-*}"
-          CARGO_VERSION=$(python3 -c 'import re; m=re.search(r"^version\s*=\s*\"([^\"]+)\"", open("Cargo.toml").read(), re.M); assert m; print(m.group(1))')
-          if [ "$BASE_TAG_VERSION" != "$CARGO_VERSION" ]; then
-            echo "::error::Release tag ($RELEASE_TAG) base version ($BASE_TAG_VERSION) does not match Cargo.toml version ($CARGO_VERSION)"
-            exit 1
-          fi
 
       - name: Build release binary
         shell: bash

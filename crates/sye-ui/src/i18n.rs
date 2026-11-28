@@ -59,6 +59,8 @@ pub(crate) struct UiText {
     pub pause_while_on_battery: &'static str,
     pub window_rules_title: &'static str,
     pub window_rules_caption: &'static str,
+    pub skip_window_label: &'static str,
+    pub take_window_label: &'static str,
     pub skip_window_placeholder: &'static str,
     pub take_window_placeholder: &'static str,
 
@@ -185,7 +187,9 @@ const EN_TEXT: UiText = UiText {
     pause_while_gaming: "Pause while gaming (auto-detect)",
     pause_while_on_battery: "Pause while on battery",
     window_rules_title: "Window Rules",
-    window_rules_caption: "Match app or window names (case-insensitive) to skip breaks or override fullscreen Do Not Disturb.",
+    window_rules_caption: "Match app or window names (case-insensitive) to skip breaks or override fullscreen and gaming Do Not Disturb.",
+    skip_window_label: "Skip breaks for matching apps",
+    take_window_label: "Always allow breaks for matching apps",
     skip_window_placeholder: "Skip breaks when app matches (e.g. zoom, vlc)...",
     take_window_placeholder: "Always allow breaks when app matches (e.g. code)...",
 
@@ -315,7 +319,9 @@ const VI_TEXT: UiText = UiText {
     pause_while_gaming: "Tạm dừng khi chơi game (tự nhận diện)",
     pause_while_on_battery: "Tạm dừng khi dùng pin",
     window_rules_title: "Quy tắc theo cửa sổ",
-    window_rules_caption: "Khớp tên ứng dụng hoặc cửa sổ (không phân biệt hoa thường) để bỏ qua nghỉ hoặc luôn hiện nghỉ khi toàn màn hình.",
+    window_rules_caption: "Khớp tên ứng dụng hoặc cửa sổ (không phân biệt hoa thường) để bỏ qua nghỉ hoặc luôn hiện nghỉ khi toàn màn hình hay chơi game.",
+    skip_window_label: "Bỏ qua nghỉ khi khớp ứng dụng",
+    take_window_label: "Luôn hiện nghỉ khi khớp ứng dụng",
     skip_window_placeholder: "Bỏ qua nghỉ khi khớp ứng dụng (vd: zoom, vlc)...",
     take_window_placeholder: "Luôn hiện nghỉ khi khớp ứng dụng (vd: code)...",
 

@@ -62,6 +62,13 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
+          case "$RELEASE_TAG" in
+            v*) ;;
+            *)
+              echo "::error::Release tag ($RELEASE_TAG) must start with 'v'"
+              exit 1
+              ;;
+          esac
           TAG_VERSION="${RELEASE_TAG#v}"
           BASE_TAG_VERSION="${TAG_VERSION%%-*}"
           CARGO_VERSION=$(python3 -c 'import re; m=re.search(r"^version\s*=\s*\"([^\"]+)\"", open("Cargo.toml").read(), re.M); assert m; print(m.group(1))')

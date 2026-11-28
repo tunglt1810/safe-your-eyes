@@ -186,9 +186,24 @@ mod linux_impl {
         *guard = zbus::blocking::Connection::session().ok();
         match guard.as_ref().map(query_dbus_idle_on) {
             Some(DbusIdleOutcome::Idle(dur)) => Some(dur),
+            Some(DbusIdleOutcome::ConnectionLost) => {
+                *guard = None;
+                None
+            }
             _ => None,
         }
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_idle_secs_to_duration(secs: f64) -> Result<Duration, PlatformError> {
+    // CGEventSourceSecondsSinceLastEventType returns DBL_MAX when no input has occurred yet,
+    // which would panic in `Duration::from_secs_f64`.
+    Duration::try_from_secs_f64(secs).map_err(|_| {
+        PlatformError::Unavailable(
+            "CGEventSourceSecondsSinceLastEventType returned invalid duration".to_owned(),
+        )
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -198,6 +213,8 @@ mod macos_impl {
     use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
     use sye_core::PlatformError;
 
+    use super::macos_idle_secs_to_duration;
+
     // CoreGraphics kCGAnyInputEventType (~0u32) matches any HID input event without permissions.
     const ANY_INPUT_EVENT_TYPE: CGEventType = CGEventType(u32::MAX);
 
@@ -206,12 +223,7 @@ mod macos_impl {
             CGEventSourceStateID::CombinedSessionState,
             ANY_INPUT_EVENT_TYPE,
         );
-        if !secs.is_finite() || secs < 0.0 {
-            return Err(PlatformError::Unavailable(
-                "CGEventSourceSecondsSinceLastEventType returned invalid duration".to_owned(),
-            ));
-        }
-        Ok(Duration::from_secs_f64(secs))
+        macos_idle_secs_to_duration(secs)
     }
 }
 
@@ -253,6 +265,31 @@ mod windows_impl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_idle_secs_conversion_rejects_dbl_max_and_invalid_floats() {
+        assert_eq!(macos_idle_secs_to_duration(0.0), Ok(Duration::ZERO));
+        assert_eq!(
+            macos_idle_secs_to_duration(4.25),
+            Ok(Duration::from_millis(4_250))
+        );
+        assert!(matches!(
+            macos_idle_secs_to_duration(f64::MAX),
+            Err(PlatformError::Unavailable(_))
+        ));
+        assert!(matches!(
+            macos_idle_secs_to_duration(-0.1),
+            Err(PlatformError::Unavailable(_))
+        ));
+        assert!(matches!(
+            macos_idle_secs_to_duration(f64::NAN),
+            Err(PlatformError::Unavailable(_))
+        ));
+        assert!(matches!(
+            macos_idle_secs_to_duration(f64::INFINITY),
+            Err(PlatformError::Unavailable(_))
+        ));
+    }
 
     #[test]
     fn system_idle_provider_degrades_gracefully_in_headless_env() {

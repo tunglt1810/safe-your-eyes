@@ -498,8 +498,21 @@ pub(crate) fn destructive_button(
     label: impl IntoReactive<SharedString>,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
+    destructive_button_with_disabled(label, || false, on_press)
+}
+
+pub(crate) fn destructive_button_with_disabled(
+    label: impl IntoReactive<SharedString>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
     button()
-        .on_press(on_press)
+        .disabled(disabled)
+        .on_press(move || {
+            if !disabled() {
+                on_press();
+            }
+        })
         .h(px(30.0))
         .px_3()
         .items_center()
@@ -511,6 +524,7 @@ pub(crate) fn destructive_button(
         .ease_out()
         .hover(|s| s.opacity(0.9))
         .active(|s| s.scale(motion::PRESS_SCALE).opacity(0.82))
+        .disabled_style(|s| s.opacity(0.45))
         .child(
             text(label)
                 .text_xs()

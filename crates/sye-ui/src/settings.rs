@@ -31,10 +31,10 @@ use crate::theme::{
 use crate::ui::{
     CountdownPillState, CountdownTone, KpiTone, app_icon, countdown_status_pill, cozy_input,
     cozy_input_with_disabled, cozy_switch, cozy_switch_with_disabled, destructive_button,
-    language_toggle_button, page_heading, pastel_kpi_card, primary_button_with_disabled,
-    secondary_button, secondary_button_with_disabled, section_divider, section_header,
-    sidebar_nav_indicator, sidebar_nav_item, stagger_item, status_banner, support_link,
-    support_qr_card, theme_toggle_button,
+    destructive_button_with_disabled, language_toggle_button, page_heading, pastel_kpi_card,
+    primary_button_with_disabled, secondary_button, secondary_button_with_disabled,
+    section_divider, section_header, sidebar_nav_indicator, sidebar_nav_item, stagger_item,
+    status_banner, support_link, support_qr_card, theme_toggle_button,
 };
 #[cfg(not(feature = "msstore"))]
 use crate::ui::{external_link_button, version_update_badge};
@@ -817,14 +817,13 @@ fn timing_section(
 }
 
 fn unique_keyed_strings<'a>(items: impl Iterator<Item = &'a str>) -> Vec<(usize, String)> {
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut seen: std::collections::HashMap<&'a str, usize> = std::collections::HashMap::new();
     items
         .map(|raw| {
-            let owned = raw.to_owned();
-            let count = seen.entry(owned.clone()).or_insert(0);
+            let count = seen.entry(raw).or_insert(0);
             let occ = *count;
             *count += 1;
-            (occ, owned)
+            (occ, raw.to_owned())
         })
         .collect()
 }
@@ -894,41 +893,37 @@ fn window_rule_list(
                     },
                 )),
         )
-        .child(
-            view()
-                .gap_2()
-                .opacity(move || if disabled() { 0.45_f32 } else { 1.0_f32 })
-                .child(each(
-                    items,
-                    move |(occ, pattern)| format!("{key_prefix}-{occ}-{pattern}"),
-                    move |item, row_idx| {
-                        let remove_sink = Arc::clone(&outcome_sink);
-                        view()
-                            .flex_row()
-                            .items_center()
-                            .justify_between()
-                            .rounded(radii::ELEMENT)
-                            .bg(colors::BACKGROUND_MUTED)
-                            .px_3()
-                            .py_2()
-                            .child(
-                                text(move || item.get().1)
-                                    .text_sm()
-                                    .text_color(colors::TEXT_PRIMARY),
-                            )
-                            .child(destructive_button(
-                                move || ui_text(active_locale.get()).remove_button,
-                                move || {
-                                    let idx = row_idx.get_untracked();
-                                    let _ = apply_with_autosave(vm, &remove_sink, |m| {
-                                        m.remove_window_pattern(list, idx).is_ok()
-                                            && m.autosave().is_ok()
-                                    });
-                                },
-                            ))
-                    },
-                )),
-        )
+        .child(view().gap_2().child(each(
+            items,
+            move |(occ, pattern)| format!("{key_prefix}-{occ}-{pattern}"),
+            move |item, row_idx| {
+                let remove_sink = Arc::clone(&outcome_sink);
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .rounded(radii::ELEMENT)
+                    .bg(colors::BACKGROUND_MUTED)
+                    .px_3()
+                    .py_2()
+                    .child(
+                        text(move || item.get().1)
+                            .text_sm()
+                            .text_color(colors::TEXT_PRIMARY)
+                            .opacity(move || if disabled() { 0.45_f32 } else { 1.0_f32 }),
+                    )
+                    .child(destructive_button_with_disabled(
+                        move || ui_text(active_locale.get()).remove_button,
+                        disabled,
+                        move || {
+                            let idx = row_idx.get_untracked();
+                            let _ = apply_with_autosave(vm, &remove_sink, |m| {
+                                m.remove_window_pattern(list, idx).is_ok() && m.autosave().is_ok()
+                            });
+                        },
+                    ))
+            },
+        )))
 }
 
 fn policies_section(
@@ -5172,6 +5167,42 @@ mod tests {
             Config::load_from_path(&path)?
                 .smart_pause
                 .postpone_if_active
+        );
+
+        // Turning off Do Not Disturb leaves Take-break Remove active while disabling Skip-break Remove.
+        app.press("Do Not Disturb in fullscreen")?;
+        assert!(!Config::load_from_path(&path)?.do_not_disturb.enabled);
+        app.press("Remove")?;
+        let after_take_remove = Config::load_from_path(&path)?;
+        assert!(
+            after_take_remove
+                .do_not_disturb
+                .take_break_windows
+                .is_empty()
+        );
+        assert_eq!(
+            after_take_remove.do_not_disturb.skip_break_windows,
+            vec!["zoom".to_owned()]
+        );
+
+        // Only Skip-break's disabled Remove remains; pressing it must fail and keep "zoom".
+        assert!(app.press("Remove").is_err());
+        assert_eq!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .skip_break_windows,
+            vec!["zoom".to_owned()]
+        );
+
+        // Re-enabling Do Not Disturb re-enables Skip-break Remove.
+        app.press("Do Not Disturb in fullscreen")?;
+        assert!(Config::load_from_path(&path)?.do_not_disturb.enabled);
+        app.press("Remove")?;
+        assert!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .skip_break_windows
+                .is_empty()
         );
 
         // Exercises tab renders duplicate exercise names without duplicate reconciler key panic.

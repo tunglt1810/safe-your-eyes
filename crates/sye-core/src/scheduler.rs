@@ -653,6 +653,13 @@ impl<C: Clock> Scheduler<C> {
     }
 
     fn handle_idle_observed(&mut self, current_idle: Duration) -> Vec<SchedulerAction> {
+        if matches!(
+            self.state,
+            SchedulerState::Waiting | SchedulerState::PreBreak
+        ) && let Some(actions) = self.reset_if_suspended_long(self.now_mono_ms())
+        {
+            return actions;
+        }
         let now = self.clock.now_monotonic();
         let decision = self.smart_pause.evaluate_idle(
             &self.config.smart_pause,
@@ -1405,6 +1412,37 @@ mod tests {
             sched.status_snapshot().next_break_type,
             Some(BreakType::Long)
         );
+    }
+
+    #[test]
+    fn idle_observed_before_tick_after_long_suspend_resets_cycle() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+
+        for _ in 0..4 {
+            let _ = sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+            let _ = sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Completed));
+        }
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Long)
+        );
+
+        clock.advance_secs(300);
+        let _ = sched.tick();
+
+        // Simulate OS suspend longer than both idle_threshold (300s) and long_break (60s)
+        // where daemon delivers IdleObserved before tick() on wake.
+        clock.advance_wall_only(Duration::from_secs(600));
+        let actions = sched.handle_event(SchedulerEvent::IdleObserved(Duration::from_secs(600)));
+        assert!(!actions.is_empty());
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Short)
+        );
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 900);
     }
 
     #[test]

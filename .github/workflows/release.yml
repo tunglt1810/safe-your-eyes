@@ -70,6 +70,10 @@ jobs:
               ;;
           esac
           TAG_VERSION="${RELEASE_TAG#v}"
+          if ! [[ "$TAG_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Release tag ($RELEASE_TAG) has invalid semver format"
+            exit 1
+          fi
           BASE_TAG_VERSION="${TAG_VERSION%%-*}"
           CARGO_VERSION=$(python3 -c 'import re; m=re.search(r"^version\s*=\s*\"([^\"]+)\"", open("Cargo.toml").read(), re.M); assert m; print(m.group(1))')
           if [ "$BASE_TAG_VERSION" != "$CARGO_VERSION" ]; then

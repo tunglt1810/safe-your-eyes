@@ -100,10 +100,11 @@ fn is_valid_riff_wav(bytes: &[u8]) -> bool {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return false;
     }
-    let declared = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
+    let declared = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
     declared >= 4
         && declared
             .checked_add(8)
+            .and_then(|total| usize::try_from(total).ok())
             .is_some_and(|total| total <= bytes.len())
 }
 
@@ -241,6 +242,7 @@ mod tests {
         assert!(!is_valid_riff_wav(b"RIFF\x03\x00\x00\x00WAVE"));
         assert!(is_valid_riff_wav(b"RIFF\x04\x00\x00\x00WAVE"));
         assert!(!is_valid_riff_wav(b"RIFF\x05\x00\x00\x00WAVE"));
+        assert!(!is_valid_riff_wav(b"RIFF\xf8\xff\xff\xffWAVE"));
         assert!(!is_valid_riff_wav(b"RIFF\xff\xff\xff\xffWAVE"));
     }
 

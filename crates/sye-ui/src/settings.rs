@@ -838,8 +838,10 @@ fn window_rule_list(
         WindowList::Skip => "skip-win",
         WindowList::Take => "take-win",
     };
-    let disabled =
-        move || matches!(list, WindowList::Skip) && vm.with(|m| !m.config.do_not_disturb.enabled);
+    let disabled = move || match list {
+        WindowList::Skip => vm.with(|m| !m.config.do_not_disturb.enabled),
+        WindowList::Take => vm.with(|m| !m.config.do_not_disturb.needs_query()),
+    };
     let items = computed(move || {
         vm.with(|m| unique_keyed_strings(m.window_list(list).iter().map(String::as_str)))
     });
@@ -1026,10 +1028,11 @@ fn policies_section(
                 .child(stagger_item(
                     8,
                     animate,
-                    number_field_row(
+                    number_field_row_with_disabled(
                         move || ui_text(active_locale.get()).idle_threshold,
                         move || ui_text(active_locale.get()).unit_secs,
                         move || vm.with(|m| m.config.smart_pause.idle_threshold_secs),
+                        move || vm.with(|m| !m.config.smart_pause.enabled),
                         autosave_handler(vm, outcome_sink, |m, v| {
                             m.config.smart_pause.idle_threshold_secs = v;
                         }),
@@ -1077,9 +1080,15 @@ fn policies_section(
                 .child(stagger_item(
                     12,
                     animate,
-                    cozy_switch(
+                    cozy_switch_with_disabled(
                         move || ui_text(active_locale.get()).pause_while_on_battery,
-                        move || vm.with(|m| m.config.do_not_disturb.while_on_battery),
+                        move || {
+                            vm.with(|m| {
+                                m.config.do_not_disturb.enabled
+                                    && m.config.do_not_disturb.while_on_battery
+                            })
+                        },
+                        move || vm.with(|m| !m.config.do_not_disturb.enabled),
                         autosave_handler(vm, outcome_sink, |m, v| {
                             m.config.do_not_disturb.while_on_battery = v;
                         }),
@@ -5169,9 +5178,38 @@ mod tests {
                 .postpone_if_active
         );
 
-        // Turning off Do Not Disturb leaves Take-break Remove active while disabling Skip-break Remove.
+        // Enable battery pause while DND is on, then verify turning DND off disables it and keeps stored flag.
+        app.press("Pause while on battery")?;
+        assert!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .while_on_battery
+        );
+
+        // Turning off Do Not Disturb disables battery pause and Skip-break Remove, while keeping Take-break active while gaming is on.
         app.press("Do Not Disturb in fullscreen")?;
         assert!(!Config::load_from_path(&path)?.do_not_disturb.enabled);
+        assert!(app.press("Pause while on battery").is_err());
+        assert!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .while_on_battery
+        );
+
+        // Turning off Pause while gaming too makes needs_query() false and disables Take-break Remove.
+        app.press("Pause while gaming (auto-detect)")?;
+        assert!(!Config::load_from_path(&path)?.do_not_disturb.while_gaming);
+        assert!(app.press("Remove").is_err());
+        assert_eq!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .take_break_windows,
+            vec!["code".to_owned()]
+        );
+
+        // Re-enabling Pause while gaming re-enables Take-break Remove while Skip-break Remove stays disabled.
+        app.press("Pause while gaming (auto-detect)")?;
+        assert!(Config::load_from_path(&path)?.do_not_disturb.while_gaming);
         app.press("Remove")?;
         let after_take_remove = Config::load_from_path(&path)?;
         assert!(

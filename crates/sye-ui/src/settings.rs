@@ -31,9 +31,10 @@ use crate::theme::{
 use crate::ui::{
     CountdownPillState, CountdownTone, KpiTone, app_icon, countdown_status_pill, cozy_input,
     cozy_input_with_disabled, cozy_switch, cozy_switch_with_disabled, destructive_button,
-    language_toggle_button, page_heading, pastel_kpi_card, primary_button_with_disabled,
-    secondary_button, section_divider, section_header, sidebar_nav_indicator, sidebar_nav_item,
-    stagger_item, status_banner, support_link, support_qr_card, theme_toggle_button,
+    destructive_button_with_disabled, language_toggle_button, page_heading, pastel_kpi_card,
+    primary_button_with_disabled, secondary_button, secondary_button_with_disabled,
+    section_divider, section_header, sidebar_nav_indicator, sidebar_nav_item, stagger_item,
+    status_banner, support_link, support_qr_card, theme_toggle_button,
 };
 #[cfg(not(feature = "msstore"))]
 use crate::ui::{external_link_button, version_update_badge};
@@ -85,6 +86,7 @@ pub struct SettingsViewModel {
     pub draft_short_exercise: String,
     pub draft_long_exercise: String,
     pub draft_skip_window: String,
+    pub draft_take_window: String,
     system_autostart: Option<bool>,
 }
 
@@ -112,6 +114,7 @@ impl SettingsViewModel {
             draft_short_exercise: String::new(),
             draft_long_exercise: String::new(),
             draft_skip_window: String::new(),
+            draft_take_window: String::new(),
             system_autostart: None,
         }
     }
@@ -252,6 +255,7 @@ impl SettingsViewModel {
         self.draft_short_exercise.clear();
         self.draft_long_exercise.clear();
         self.draft_skip_window.clear();
+        self.draft_take_window.clear();
     }
 
     #[must_use]
@@ -343,10 +347,31 @@ impl SettingsViewModel {
         Ok(())
     }
 
+    fn window_list(&self, list: WindowList) -> &[String] {
+        match list {
+            WindowList::Skip => &self.config.do_not_disturb.skip_break_windows,
+            WindowList::Take => &self.config.do_not_disturb.take_break_windows,
+        }
+    }
+
     fn window_list_mut(&mut self, list: WindowList) -> &mut Vec<String> {
         match list {
             WindowList::Skip => &mut self.config.do_not_disturb.skip_break_windows,
             WindowList::Take => &mut self.config.do_not_disturb.take_break_windows,
+        }
+    }
+
+    fn draft_window(&self, list: WindowList) -> &str {
+        match list {
+            WindowList::Skip => &self.draft_skip_window,
+            WindowList::Take => &self.draft_take_window,
+        }
+    }
+
+    fn draft_window_mut(&mut self, list: WindowList) -> &mut String {
+        match list {
+            WindowList::Skip => &mut self.draft_skip_window,
+            WindowList::Take => &mut self.draft_take_window,
         }
     }
 
@@ -791,6 +816,118 @@ fn timing_section(
         )
 }
 
+fn unique_keyed_strings<'a>(items: impl Iterator<Item = &'a str>) -> Vec<(usize, String)> {
+    let mut seen: std::collections::HashMap<&'a str, usize> = std::collections::HashMap::new();
+    items
+        .map(|raw| {
+            let count = seen.entry(raw).or_insert(0);
+            let occ = *count;
+            *count += 1;
+            (occ, raw.to_owned())
+        })
+        .collect()
+}
+
+fn window_rule_list(
+    vm: Signal<SettingsViewModel>,
+    active_locale: Memo<Locale>,
+    outcome_sink: Arc<Mutex<Option<SettingsOutcome>>>,
+    list: WindowList,
+) -> impl IntoElement {
+    let key_prefix = match list {
+        WindowList::Skip => "skip-win",
+        WindowList::Take => "take-win",
+    };
+    let disabled = move || match list {
+        WindowList::Skip => vm.with(|m| !m.config.do_not_disturb.enabled),
+        WindowList::Take => vm.with(|m| !m.config.do_not_disturb.needs_query()),
+    };
+    let items = computed(move || {
+        vm.with(|m| unique_keyed_strings(m.window_list(list).iter().map(String::as_str)))
+    });
+    let add_sink = Arc::clone(&outcome_sink);
+
+    view()
+        .gap_2()
+        .child(
+            text(move || {
+                let copy = ui_text(active_locale.get());
+                match list {
+                    WindowList::Skip => copy.skip_window_label,
+                    WindowList::Take => copy.take_window_label,
+                }
+            })
+            .text_sm()
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(colors::TEXT_PRIMARY)
+            .opacity(move || if disabled() { 0.45_f32 } else { 1.0_f32 }),
+        )
+        .child(
+            view()
+                .flex_row()
+                .gap_2()
+                .items_center()
+                .child(view().flex_1().child(cozy_input_with_disabled(
+                    move || {
+                        let copy = ui_text(active_locale.get());
+                        match list {
+                            WindowList::Skip => copy.skip_window_placeholder.to_owned(),
+                            WindowList::Take => copy.take_window_placeholder.to_owned(),
+                        }
+                    },
+                    move || vm.with(|m| m.draft_window(list).to_owned()),
+                    disabled,
+                    move |s: &str| vm.update(|m| *m.draft_window_mut(list) = s.to_owned()),
+                )))
+                .child(secondary_button_with_disabled(
+                    move || ui_text(active_locale.get()).add_button,
+                    disabled,
+                    move || {
+                        let _ = apply_with_autosave(vm, &add_sink, |m| {
+                            let pattern = std::mem::take(m.draft_window_mut(list));
+                            if m.add_window_pattern(list, &pattern).is_ok() {
+                                m.autosave().is_ok()
+                            } else {
+                                *m.draft_window_mut(list) = pattern;
+                                false
+                            }
+                        });
+                    },
+                )),
+        )
+        .child(view().gap_2().child(each(
+            items,
+            move |(occ, pattern)| format!("{key_prefix}-{occ}-{pattern}"),
+            move |item, row_idx| {
+                let remove_sink = Arc::clone(&outcome_sink);
+                view()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .rounded(radii::ELEMENT)
+                    .bg(colors::BACKGROUND_MUTED)
+                    .px_3()
+                    .py_2()
+                    .child(
+                        text(move || item.get().1)
+                            .text_sm()
+                            .text_color(colors::TEXT_PRIMARY)
+                            .opacity(move || if disabled() { 0.45_f32 } else { 1.0_f32 }),
+                    )
+                    .child(destructive_button_with_disabled(
+                        move || ui_text(active_locale.get()).remove_button,
+                        disabled,
+                        move || {
+                            let idx = row_idx.get_untracked();
+                            let _ = apply_with_autosave(vm, &remove_sink, |m| {
+                                m.remove_window_pattern(list, idx).is_ok() && m.autosave().is_ok()
+                            });
+                        },
+                    ))
+            },
+        )))
+}
+
 fn policies_section(
     vm: Signal<SettingsViewModel>,
     active_locale: Memo<Locale>,
@@ -891,10 +1028,11 @@ fn policies_section(
                 .child(stagger_item(
                     8,
                     animate,
-                    number_field_row(
+                    number_field_row_with_disabled(
                         move || ui_text(active_locale.get()).idle_threshold,
                         move || ui_text(active_locale.get()).unit_secs,
                         move || vm.with(|m| m.config.smart_pause.idle_threshold_secs),
+                        move || vm.with(|m| !m.config.smart_pause.enabled),
                         autosave_handler(vm, outcome_sink, |m, v| {
                             m.config.smart_pause.idle_threshold_secs = v;
                         }),
@@ -902,6 +1040,23 @@ fn policies_section(
                 ))
                 .child(stagger_item(
                     9,
+                    animate,
+                    cozy_switch_with_disabled(
+                        move || ui_text(active_locale.get()).postpone_if_active,
+                        move || {
+                            vm.with(|m| {
+                                m.config.smart_pause.enabled
+                                    && m.config.smart_pause.postpone_if_active
+                            })
+                        },
+                        move || vm.with(|m| !m.config.smart_pause.enabled),
+                        autosave_handler(vm, outcome_sink, |m, v| {
+                            m.config.smart_pause.postpone_if_active = v;
+                        }),
+                    ),
+                ))
+                .child(stagger_item(
+                    10,
                     animate,
                     cozy_switch(
                         move || ui_text(active_locale.get()).dnd_fullscreen,
@@ -912,7 +1067,7 @@ fn policies_section(
                     ),
                 ))
                 .child(stagger_item(
-                    10,
+                    11,
                     animate,
                     cozy_switch(
                         move || ui_text(active_locale.get()).pause_while_gaming,
@@ -923,23 +1078,62 @@ fn policies_section(
                     ),
                 ))
                 .child(stagger_item(
-                    11,
+                    12,
                     animate,
-                    cozy_switch(
+                    cozy_switch_with_disabled(
                         move || ui_text(active_locale.get()).pause_while_on_battery,
-                        move || vm.with(|m| m.config.do_not_disturb.while_on_battery),
+                        move || {
+                            vm.with(|m| {
+                                m.config.do_not_disturb.enabled
+                                    && m.config.do_not_disturb.while_on_battery
+                            })
+                        },
+                        move || vm.with(|m| !m.config.do_not_disturb.enabled),
                         autosave_handler(vm, outcome_sink, |m, v| {
                             m.config.do_not_disturb.while_on_battery = v;
                         }),
                     ),
                 )),
         )
-        .child(stagger_item(12, animate, section_divider()))
+        .child(stagger_item(13, animate, section_divider()))
         .child(
             view()
                 .gap_3()
                 .child(stagger_item(
-                    13,
+                    14,
+                    animate,
+                    section_header(
+                        move || ui_text(active_locale.get()).window_rules_title,
+                        move || ui_text(active_locale.get()).window_rules_caption,
+                    ),
+                ))
+                .child(stagger_item(
+                    15,
+                    animate,
+                    window_rule_list(
+                        vm,
+                        active_locale,
+                        Arc::clone(outcome_sink),
+                        WindowList::Skip,
+                    ),
+                ))
+                .child(stagger_item(
+                    16,
+                    animate,
+                    window_rule_list(
+                        vm,
+                        active_locale,
+                        Arc::clone(outcome_sink),
+                        WindowList::Take,
+                    ),
+                )),
+        )
+        .child(stagger_item(17, animate, section_divider()))
+        .child(
+            view()
+                .gap_3()
+                .child(stagger_item(
+                    18,
                     animate,
                     section_header(
                         move || ui_text(active_locale.get()).policies_chime_title,
@@ -947,7 +1141,7 @@ fn policies_section(
                     ),
                 ))
                 .child(stagger_item(
-                    14,
+                    19,
                     animate,
                     cozy_switch(
                         move || ui_text(active_locale.get()).pre_break_chime,
@@ -958,7 +1152,7 @@ fn policies_section(
                     ),
                 ))
                 .child(stagger_item(
-                    15,
+                    20,
                     animate,
                     cozy_switch(
                         move || ui_text(active_locale.get()).post_break_chime,
@@ -969,7 +1163,7 @@ fn policies_section(
                     ),
                 ))
                 .child(stagger_item(
-                    16,
+                    21,
                     animate,
                     number_field_row(
                         move || ui_text(active_locale.get()).chime_volume,
@@ -1009,9 +1203,7 @@ fn exercise_tier_section(
                 BreakType::Short => &m.config.short_breaks,
                 BreakType::Long => &m.config.long_breaks,
             };
-            list.iter()
-                .map(|spec| spec.name.clone())
-                .collect::<Vec<_>>()
+            unique_keyed_strings(list.iter().map(|spec| spec.name.as_str()))
         })
     });
     let add_sink = Arc::clone(&outcome_sink);
@@ -1073,7 +1265,7 @@ fn exercise_tier_section(
         ))
         .child(view().gap_2().child(each(
             items,
-            move |name| format!("{key_prefix}-{name}"),
+            move |(occ, name)| format!("{key_prefix}-{occ}-{name}"),
             move |item, row_idx| {
                 let rem = initial_remaining.get();
                 let row_animate = rem > 0;
@@ -1095,7 +1287,7 @@ fn exercise_tier_section(
                         .py_2()
                         .child(
                             text(move || {
-                                let raw = item.get();
+                                let raw = item.get().1;
                                 localize_exercise_name(&raw, active_locale.get()).to_owned()
                             })
                             .text_sm()
@@ -2680,6 +2872,7 @@ mod tests {
         vm.config.short_break_interval_secs = 0;
         vm.draft_short_exercise = "draft".to_owned();
         vm.draft_skip_window = "mpv".to_owned();
+        vm.draft_take_window = "code".to_owned();
         assert!(vm.validate().is_err());
 
         vm.reset_to_defaults();
@@ -2688,6 +2881,7 @@ mod tests {
         assert_eq!(vm.validation_error, None);
         assert!(vm.draft_short_exercise.is_empty());
         assert!(vm.draft_skip_window.is_empty());
+        assert!(vm.draft_take_window.is_empty());
         assert!(!path.exists());
         Ok(())
     }
@@ -4889,6 +5083,170 @@ mod tests {
             Config::load_from_path(&path)?.language,
             sye_core::LanguageMode::System
         );
+        Ok(())
+    }
+
+    #[test]
+    fn unique_keyed_strings_disambiguates_duplicate_entries() {
+        let keyed = unique_keyed_strings(["zoom", "vlc", "zoom", "zoom"].into_iter());
+        assert_eq!(
+            keyed,
+            vec![
+                (0, "zoom".to_owned()),
+                (0, "vlc".to_owned()),
+                (1, "zoom".to_owned()),
+                (2, "zoom".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn nsh_headless_policies_postpone_window_rules_and_duplicate_exercises()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        let dir = RepoTempDir::new("headless-policies-rules")?;
+        let path = dir.file("policies-rules.toml");
+        let mut initial_cfg = Config::default();
+        initial_cfg.short_breaks.push(BreakSpec::new("Look far"));
+        initial_cfg.short_breaks.push(BreakSpec::new("Look far"));
+        initial_cfg
+            .do_not_disturb
+            .skip_break_windows
+            .push("zoom".to_owned());
+        initial_cfg
+            .do_not_disturb
+            .take_break_windows
+            .push("code".to_owned());
+        initial_cfg.save_to_path(&path)?;
+
+        static RULES_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+        {
+            let mut guard = RULES_PATH.lock().map_err(|e| e.to_string())?;
+            *guard = Some(path.clone());
+        }
+
+        #[component]
+        fn TestPoliciesRulesSettings() -> impl IntoElement {
+            let cfg_path = RULES_PATH
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .unwrap_or_default();
+            let vm = SettingsViewModel::load_with_locale(cfg_path, Locale::En);
+            let sink = Arc::new(Mutex::new(None));
+            build_settings_view(vm, sink, false)
+        }
+
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(960.0), Points(720.0)),
+            ..EngineConfig::new(Root::of::<TestPoliciesRulesSettings>())
+        })
+        .map_err(|e| e.to_string())?;
+
+        // Theme toggle exposes its localized accessibility label.
+        app.wait_for("Theme: System")?;
+        app.press("Theme: System")?;
+        app.wait_for("Theme: Light")?;
+
+        // Policies tab: postpone_if_active toggles when Smart Pause is on and is gated when off.
+        app.press("Policies")?;
+        app.wait_for("Defer break while actively typing or moving")?;
+        app.wait_for("Skip breaks for matching apps")?;
+        app.wait_for("Always allow breaks for matching apps")?;
+        app.wait_for("zoom")?;
+        app.wait_for("code")?;
+
+        app.press("Defer break while actively typing or moving")?;
+        assert!(
+            Config::load_from_path(&path)?
+                .smart_pause
+                .postpone_if_active
+        );
+
+        app.press("Smart Pause on idle")?;
+        assert!(!Config::load_from_path(&path)?.smart_pause.enabled);
+        // Disabled switch rejects press and preserves the stored flag.
+        assert!(
+            app.press("Defer break while actively typing or moving")
+                .is_err()
+        );
+        assert!(
+            Config::load_from_path(&path)?
+                .smart_pause
+                .postpone_if_active
+        );
+
+        // Enable battery pause while DND is on, then verify turning DND off disables it and keeps stored flag.
+        app.press("Pause while on battery")?;
+        assert!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .while_on_battery
+        );
+
+        // Turning off Do Not Disturb disables battery pause and Skip-break Remove, while keeping Take-break active while gaming is on.
+        app.press("Do Not Disturb in fullscreen")?;
+        assert!(!Config::load_from_path(&path)?.do_not_disturb.enabled);
+        assert!(app.press("Pause while on battery").is_err());
+        assert!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .while_on_battery
+        );
+
+        // Turning off Pause while gaming too makes needs_query() false and disables Take-break Remove.
+        app.press("Pause while gaming (auto-detect)")?;
+        assert!(!Config::load_from_path(&path)?.do_not_disturb.while_gaming);
+        assert!(app.press("Remove").is_err());
+        assert_eq!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .take_break_windows,
+            vec!["code".to_owned()]
+        );
+
+        // Re-enabling Pause while gaming re-enables Take-break Remove while Skip-break Remove stays disabled.
+        app.press("Pause while gaming (auto-detect)")?;
+        assert!(Config::load_from_path(&path)?.do_not_disturb.while_gaming);
+        app.press("Remove")?;
+        let after_take_remove = Config::load_from_path(&path)?;
+        assert!(
+            after_take_remove
+                .do_not_disturb
+                .take_break_windows
+                .is_empty()
+        );
+        assert_eq!(
+            after_take_remove.do_not_disturb.skip_break_windows,
+            vec!["zoom".to_owned()]
+        );
+
+        // Only Skip-break's disabled Remove remains; pressing it must fail and keep "zoom".
+        assert!(app.press("Remove").is_err());
+        assert_eq!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .skip_break_windows,
+            vec!["zoom".to_owned()]
+        );
+
+        // Re-enabling Do Not Disturb re-enables Skip-break Remove.
+        app.press("Do Not Disturb in fullscreen")?;
+        assert!(Config::load_from_path(&path)?.do_not_disturb.enabled);
+        app.press("Remove")?;
+        assert!(
+            Config::load_from_path(&path)?
+                .do_not_disturb
+                .skip_break_windows
+                .is_empty()
+        );
+
+        // Exercises tab renders duplicate exercise names without duplicate reconciler key panic.
+        app.press("Exercises")?;
+        app.wait_for("Look far")?;
+        drop(app);
         Ok(())
     }
 }

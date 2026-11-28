@@ -139,6 +139,8 @@ pub struct Scheduler<C: Clock> {
     resting_since_mono_ms: u64,
     resting_since_wall_secs: u64,
     remaining_until_break_ms: u64,
+    last_waiting_mono_ms: u64,
+    last_waiting_wall_ms: u64,
 }
 
 impl<C: Clock> Scheduler<C> {
@@ -169,6 +171,8 @@ impl<C: Clock> Scheduler<C> {
             resting_since_mono_ms: 0,
             resting_since_wall_secs: 0,
             remaining_until_break_ms: 0,
+            last_waiting_mono_ms: 0,
+            last_waiting_wall_ms: 0,
         }
     }
 
@@ -410,12 +414,41 @@ impl<C: Clock> Scheduler<C> {
         }
     }
 
+    fn reset_if_suspended_long(&mut self, now: u64) -> Option<Vec<SchedulerAction>> {
+        let now_wall_ms = self.now_wall_ms();
+        let mono_elapsed_ms = now.saturating_sub(self.last_waiting_mono_ms);
+        let wall_elapsed_ms = now_wall_ms.saturating_sub(self.last_waiting_wall_ms);
+        self.last_waiting_mono_ms = now;
+        self.last_waiting_wall_ms = now_wall_ms;
+
+        let suspend_gap_ms = wall_elapsed_ms.saturating_sub(mono_elapsed_ms);
+        if let Some(long_dur) = self
+            .queue
+            .as_ref()
+            .and_then(BreakQueue::next_long_duration_secs)
+            && suspend_gap_ms > long_dur.saturating_mul(1000)
+        {
+            let mut actions = Vec::new();
+            self.dismiss_pre_break_notification(&mut actions);
+            if let Some(queue) = self.queue.as_mut() {
+                queue.skip_long_break();
+            }
+            actions.extend(self.enter_waiting_fresh());
+            return Some(actions);
+        }
+        None
+    }
+
     fn tick_waiting(
         &mut self,
         now: u64,
         current_idle: Option<Duration>,
         dnd_ctx: Option<&DndContext>,
     ) -> Vec<SchedulerAction> {
+        if let Some(actions) = self.reset_if_suspended_long(now) {
+            return actions;
+        }
+
         if now < self.pre_break_at_ms {
             return Vec::new();
         }
@@ -473,6 +506,9 @@ impl<C: Clock> Scheduler<C> {
         current_idle: Option<Duration>,
         dnd_ctx: Option<&DndContext>,
     ) -> Vec<SchedulerAction> {
+        if let Some(actions) = self.reset_if_suspended_long(now) {
+            return actions;
+        }
         if now < self.next_break_at_ms {
             if self.pre_break_notification_active {
                 let remaining_secs = self.next_break_at_ms.saturating_sub(now).div_ceil(1000);
@@ -601,6 +637,8 @@ impl<C: Clock> Scheduler<C> {
             let remaining_ms = self.remaining_until_break_ms;
             self.state = SchedulerState::Waiting;
             self.countdown_started_ms = now_mono;
+            self.last_waiting_mono_ms = now_mono;
+            self.last_waiting_wall_ms = self.now_wall_ms();
             self.next_break_at_ms = now_mono.saturating_add(remaining_ms);
             let warning_ms = self
                 .config
@@ -615,6 +653,13 @@ impl<C: Clock> Scheduler<C> {
     }
 
     fn handle_idle_observed(&mut self, current_idle: Duration) -> Vec<SchedulerAction> {
+        if matches!(
+            self.state,
+            SchedulerState::Waiting | SchedulerState::PreBreak
+        ) && let Some(actions) = self.reset_if_suspended_long(self.now_mono_ms())
+        {
+            return actions;
+        }
         let now = self.clock.now_monotonic();
         let decision = self.smart_pause.evaluate_idle(
             &self.config.smart_pause,
@@ -888,6 +933,8 @@ impl<C: Clock> Scheduler<C> {
         self.next_break_at_ms = now.saturating_add(wait_ms);
         self.pre_break_at_ms = self.next_break_at_ms.saturating_sub(warning_ms);
         self.countdown_started_ms = now;
+        self.last_waiting_mono_ms = now;
+        self.last_waiting_wall_ms = self.now_wall_ms();
 
         let mut actions = vec![SchedulerAction::UpdateTray(self.tray_snapshot())];
         if self.config.persist_state {
@@ -922,6 +969,10 @@ impl<C: Clock> Scheduler<C> {
 
     fn now_mono_ms(&self) -> u64 {
         duration_to_ms_u64(self.clock.now_monotonic())
+    }
+
+    fn now_wall_ms(&self) -> u64 {
+        duration_to_ms_u64(self.clock.now_wall_unix())
     }
 
     fn now_wall_secs(&self) -> u64 {
@@ -1261,6 +1312,132 @@ mod tests {
         let _ = sched.handle_event(SchedulerEvent::ExitResting {
             credit_idle_secs: None,
         });
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Short)
+        );
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 900);
+    }
+
+    #[test]
+    fn waiting_suspend_gap_longer_than_long_duration_resets_cycle() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+
+        for _ in 0..4 {
+            let _ = sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+            let _ = sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Completed));
+        }
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Long)
+        );
+
+        clock.advance_secs(300);
+        let _ = sched.tick();
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 600);
+
+        // Simulate OS suspend while Waiting: wall clock advances 120s (> 60s long break) while monotonic pauses.
+        clock.advance_wall_only(Duration::from_secs(120));
+        let actions = sched.tick();
+        assert!(!actions.is_empty());
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Short)
+        );
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 900);
+    }
+
+    #[test]
+    fn pre_break_suspend_gap_longer_than_long_duration_resets_cycle() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+
+        for _ in 0..4 {
+            let _ = sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+            let _ = sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Completed));
+        }
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Long)
+        );
+
+        clock.advance_secs(890);
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+
+        // Simulate OS suspend during PreBreak warning: wall clock advances > 60s while monotonic pauses.
+        clock.advance_wall_only(Duration::from_secs(120));
+        let actions = sched.tick();
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, SchedulerAction::DismissNotification))
+        );
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Short)
+        );
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 900);
+    }
+
+    #[test]
+    fn waiting_subsecond_clock_jitter_does_not_false_reset_one_second_long_break() {
+        let mut cfg = test_config();
+        cfg.long_break_duration_secs = 1;
+        let clock = FakeClock::new(Duration::ZERO, Duration::from_millis(1_700_000_000_995));
+        let mut sched = Scheduler::new(cfg, &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+
+        for _ in 0..4 {
+            let _ = sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+            let _ = sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Completed));
+        }
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Long)
+        );
+
+        // Advance mono by 990ms and wall by 1006ms (crossing two whole-second boundaries):
+        // sub-second gap is only 16ms, well below the 1000ms long-break threshold.
+        clock.advance(Duration::from_millis(990));
+        clock.advance_wall_only(Duration::from_millis(16));
+        assert!(sched.tick().is_empty());
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Long)
+        );
+    }
+
+    #[test]
+    fn idle_observed_before_tick_after_long_suspend_resets_cycle() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+
+        for _ in 0..4 {
+            let _ = sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+            let _ = sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Completed));
+        }
+        assert_eq!(
+            sched.status_snapshot().next_break_type,
+            Some(BreakType::Long)
+        );
+
+        clock.advance_secs(300);
+        let _ = sched.tick();
+
+        // Simulate OS suspend longer than both idle_threshold (300s) and long_break (60s)
+        // where daemon delivers IdleObserved before tick() on wake.
+        clock.advance_wall_only(Duration::from_secs(600));
+        let actions = sched.handle_event(SchedulerEvent::IdleObserved(Duration::from_secs(600)));
+        assert!(!actions.is_empty());
+        assert_eq!(sched.state(), SchedulerState::Waiting);
         assert_eq!(
             sched.status_snapshot().next_break_type,
             Some(BreakType::Short)

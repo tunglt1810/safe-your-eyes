@@ -50,13 +50,10 @@
         --card-border: light-dark(#5B4C3B14, #FFF0DC14);
         --overlay-hover: light-dark(#2611010D, #FFFEF70F);
         --skeleton: light-dark(#EBD9C4, #332B23);
-        --nav-bg: light-dark(#C3CBB9, #29332A);
-        --nav-text: light-dark(#403B26, #FFFEF7);
         --pastel-sage: light-dark(#E2DEC4, #31392C);
         --pastel-peach: light-dark(#FBCBB4, #432F28);
         --pastel-butter: light-dark(#FAE1B5, #443A26);
         --pastel-mist: light-dark(#D2D7DA, #2B333D);
-        --green-border: light-dark(#B8C4A6, #5E8C7A);
         --shadow-low: 0 2px 6px light-dark(rgba(110, 74, 42, 0.06), rgba(0, 0, 0, 0.28)), 0 8px 20px -6px light-dark(rgba(110, 74, 42, 0.08), rgba(0, 0, 0, 0.42)), inset 0 0 0 1px light-dark(transparent, rgba(255, 240, 220, 0.06));
         --shadow-med: 0 4px 10px light-dark(rgba(110, 74, 42, 0.08), rgba(0, 0, 0, 0.36)), 0 12px 28px -8px light-dark(rgba(110, 74, 42, 0.12), rgba(0, 0, 0, 0.52)), inset 0 0 0 1px light-dark(transparent, rgba(255, 240, 220, 0.09));
         --scrollbar-thumb: light-dark(#968574, #70655C);
@@ -68,7 +65,6 @@
         --radius-card-expressive: 1.25rem;
         --radius-page: 1.75rem;
         --radius-full: 9999px;
-        --pill-min-h: 1.75rem;
         --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
         --motion-duration-fast: 160ms;
 
@@ -144,19 +140,18 @@
 
       .hero-topbar {
         display: flex;
-        align-items: flex-start;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 0.625rem;
-        margin-block-end: 1.5rem;
+        align-items: center;
+        justify-content: flex-end;
+        margin-block-end: 0.75rem;
       }
 
       .badge-row {
         display: flex;
-        flex: 1 1 20rem;
+        justify-content: center;
         align-items: center;
         flex-wrap: wrap;
         gap: 0.375rem;
+        margin-block-end: 1.5rem;
       }
 
       .badge-img-link {
@@ -168,32 +163,8 @@
 
       .badge-img-link img {
         display: block;
-        block-size: 1.375rem;
+        block-size: 1.25rem;
         inline-size: auto;
-      }
-
-      .badge {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        gap: 0.375rem;
-        min-block-size: var(--pill-min-h);
-        padding-block: 0.25rem;
-        padding-inline: 0.75rem;
-        border-radius: var(--radius-full);
-        border: 1px solid var(--border);
-        background-color: var(--bg-muted);
-        color: var(--text-primary);
-        font-size: 0.8125rem;
-        font-weight: 600;
-        line-height: 1.2;
-        text-decoration: none;
-      }
-
-      .badge-meta {
-        background-color: var(--nav-bg);
-        border-color: var(--green-border);
-        color: var(--nav-text);
       }
 
       .lang-switch {
@@ -255,15 +226,6 @@
         color: var(--text-secondary);
         font-size: 1.0625rem;
         line-height: 1.55;
-      }
-
-      .meta-row {
-        display: flex;
-        justify-content: center;
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 0.5rem;
-        margin-block-end: 1.5rem;
       }
 
       .actions {
@@ -342,33 +304,6 @@
       }
 
       .star-count[hidden] {
-        display: none;
-      }
-
-      .version {
-        flex-basis: 100%;
-        display: inline-flex;
-        justify-content: center;
-        align-items: center;
-        gap: 0.375rem;
-        min-block-size: 1.5rem;
-        margin: 0;
-        color: var(--text-secondary);
-        font-size: 0.875rem;
-      }
-
-      .version[hidden] {
-        display: none;
-      }
-
-      .version-skeleton {
-        display: inline-block;
-        inline-size: 3.5rem;
-        block-size: 0.875rem;
-        border-radius: var(--radius-inner);
-      }
-
-      .version-skeleton[hidden] {
         display: none;
       }
 
@@ -607,7 +542,6 @@
           min-inline-size: 2.25rem;
         }
 
-        .badge,
         .badge-img-link {
           min-block-size: 2rem;
         }
@@ -624,10 +558,6 @@
         }
 
         .hero-topbar {
-          justify-content: center;
-        }
-
-        .badge-row {
           justify-content: center;
         }
 
@@ -653,7 +583,6 @@
         .hero,
         .card,
         .section,
-        .badge,
         .btn,
         .lang-switch,
         .qr-card,
@@ -672,29 +601,6 @@
   <main class="container">
     <section class="hero">
       <div class="hero-topbar">
-        <div class="badge-row">
-          <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/releases/latest">
-            <img src="https://img.shields.io/github/v/release/tunglt1810/safe-your-eyes?label=Release&color=blue" alt="Release" width="98" height="20">
-          </a>
-          <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/releases">
-            <img src="https://img.shields.io/github/downloads/tunglt1810/safe-your-eyes/total?label=Downloads&color=brightgreen" alt="Downloads" width="102" height="20">
-          </a>
-          <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/stargazers">
-            <img src="https://img.shields.io/github/stars/tunglt1810/safe-your-eyes?style=social" alt="GitHub Stars" width="76" height="20">
-          </a>
-          <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/actions/workflows/ci.yml">
-            <img src="https://github.com/tunglt1810/safe-your-eyes/actions/workflows/ci.yml/badge.svg" alt="CI Status" width="90" height="20">
-          </a>
-          <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/releases">
-            <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-555" alt="Platform: Windows, macOS, Linux" width="210" height="20">
-          </a>
-          <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/releases">
-            <img src="https://img.shields.io/badge/VirusTotal-SHA256%20Scanned-394EFF?logo=virustotal&logoColor=white" alt="VirusTotal SHA256 Scanned" width="187" height="20">
-          </a>
-          <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/blob/main/LICENSE">
-            <img src="https://img.shields.io/badge/License-GPL_v2-blue.svg" alt="License: GPL v2" width="100" height="20">
-          </a>
-        </div>
         <div class="lang-switch" role="group" aria-label="Language">
           <button type="button" data-lang="en">EN</button>
           <button type="button" data-lang="vi">VI</button>
@@ -706,9 +612,25 @@
         AI writes the code. You forget to blink. This app taps you on the shoulder, makes you close your eyes for a bit, then hands you back to your work.
       </p>
 
-      <div class="meta-row">
-        <span class="badge badge-meta">Windows · macOS · Linux (x86_64 &amp; ARM64)</span>
-        <span class="badge badge-meta">GPL-2.0-only</span>
+      <div class="badge-row">
+        <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/releases/latest">
+          <img src="https://img.shields.io/github/v/release/tunglt1810/safe-your-eyes?label=Release&color=blue" alt="Release" width="98" height="20">
+        </a>
+        <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/releases">
+          <img src="https://img.shields.io/github/downloads/tunglt1810/safe-your-eyes/total?label=Downloads&color=brightgreen" alt="Downloads" width="102" height="20">
+        </a>
+        <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/actions/workflows/ci.yml">
+          <img src="https://github.com/tunglt1810/safe-your-eyes/actions/workflows/ci.yml/badge.svg" alt="CI Status" width="90" height="20">
+        </a>
+        <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/releases">
+          <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-555" alt="Platform: Windows, macOS, Linux" width="210" height="20">
+        </a>
+        <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/releases">
+          <img src="https://img.shields.io/badge/VirusTotal-SHA256%20Scanned-394EFF?logo=virustotal&logoColor=white" alt="VirusTotal SHA256 Scanned" width="187" height="20">
+        </a>
+        <a class="badge-img-link" href="https://github.com/tunglt1810/safe-your-eyes/blob/main/LICENSE">
+          <img src="https://img.shields.io/badge/License-GPL_v2-blue.svg" alt="License: GPL v2" width="100" height="20">
+        </a>
       </div>
 
       <div class="actions">
@@ -725,11 +647,6 @@
           <span data-i18n="star">Star on GitHub</span>
           <span class="star-count cozy-skeleton" id="star-count" aria-busy="true"></span>
         </a>
-        <p class="version" id="version" aria-busy="true">
-          <span data-i18n="latest">Latest:</span>
-          <span class="cozy-skeleton version-skeleton" id="version-skeleton" aria-hidden="true"></span>
-          <a id="version-link" href="https://github.com/tunglt1810/safe-your-eyes/releases/latest" hidden></a>
-        </p>
       </div>
 
       <figure class="media-figure">
@@ -817,7 +734,6 @@
     const VI = {
       lead: 'AI code giùm, còn bạn thì quên chớp mắt. App này thỉnh thoảng vỗ vai bắt bạn nhắm mắt một chút, rồi trả bạn về với deadline.',
       star: 'Tặng sao trên GitHub',
-      latest: 'Bản mới nhất:',
       download: 'Tải về',
       downloadFor: 'Tải cho',
       comicCredit: 'Biểu đồ trong truyện được vẽ bằng <a href="https://github.com/tunglt1810/tinycharts">tinycharts</a>.',
@@ -914,26 +830,6 @@
           starCount.classList.remove('cozy-skeleton');
           starCount.removeAttribute('aria-busy');
           starCount.hidden = true;
-        });
-
-      const versionEl = document.getElementById('version');
-      const versionSkeleton = document.getElementById('version-skeleton');
-      const versionLink = document.getElementById('version-link');
-      fetch('https://api.github.com/repos/tunglt1810/safe-your-eyes/releases/latest', { priority: 'low' })
-        .then((r) => r.ok ? r.json() : Promise.reject())
-        .then((release) => {
-          if (release.tag_name && release.html_url) {
-            versionLink.textContent = release.tag_name;
-            versionLink.href = release.html_url;
-            versionSkeleton.hidden = true;
-            versionLink.hidden = false;
-            versionEl.removeAttribute('aria-busy');
-          } else {
-            versionEl.hidden = true;
-          }
-        })
-        .catch(() => {
-          versionEl.hidden = true;
         });
 
       const ua = navigator.userAgent;

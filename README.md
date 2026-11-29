@@ -2,7 +2,6 @@
 
 [![Release](https://img.shields.io/github/v/release/tunglt1810/safe-your-eyes?label=Release&color=blue)](https://github.com/tunglt1810/safe-your-eyes/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/tunglt1810/safe-your-eyes/total?label=Downloads&color=brightgreen)](https://github.com/tunglt1810/safe-your-eyes/releases)
-[![GitHub Stars](https://img.shields.io/github/stars/tunglt1810/safe-your-eyes?style=social)](https://github.com/tunglt1810/safe-your-eyes/stargazers)
 [![CI](https://github.com/tunglt1810/safe-your-eyes/actions/workflows/ci.yml/badge.svg)](https://github.com/tunglt1810/safe-your-eyes/actions/workflows/ci.yml)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-555)](https://github.com/tunglt1810/safe-your-eyes/releases)
 [![VirusTotal Scan](https://img.shields.io/badge/VirusTotal-SHA256%20Scanned-394EFF?logo=virustotal&logoColor=white)](https://github.com/tunglt1810/safe-your-eyes/actions/workflows/ci.yml)

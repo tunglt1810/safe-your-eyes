@@ -2,6 +2,27 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
+## [0.6.0] - 2026-11-29
+
+### Added
+
+- Policies settings: add the `smart_pause.postpone_if_active` toggle and the `skip_break_windows` and `take_break_windows` rule lists with full English and Vietnamese labels.
+- Add Vietnamese resource declaration to the Windows Microsoft Store (MSIX) manifest.
+
+### Changed
+
+- macOS idle detection: use in-process `CGEventSource::seconds_since_last_event_type` instead of spawning `ioreg` every second.
+- Linux Wayland idle detection: check the Wayland session D-Bus idle monitor before X11 and reuse a cached D-Bus connection.
+- Windows audio: play notification chimes directly from memory with Win32 `PlaySoundW` instead of spawning `powershell.exe`.
+- macOS Do Not Disturb: run `pmset -g batt` only when `while_on_battery` is enabled.
+- Reset the break cycle when the system resumes from suspend after more than `long_break_duration` while waiting for the next break.
+- Add accessibility labels to the Settings theme toggle button.
+
+### Fixed
+
+- macOS: prevent a quit deadlock on Apple Events (`NSApplication.terminate:`), Homebrew upgrades, and OS logout/shutdown by running daemon cleanup synchronously before returning `TerminateNow`.
+- Settings UI: fix duplicate reconciler keys when two break exercises share the same name.
+
 ## [0.5.2] - 2026-11-28
 
 ### Fixed

@@ -6,16 +6,16 @@ If there is new feedback, the Worker then sends one email through Resend. The em
 
 ## Deploy
 
-1. Sign in: `npx wrangler login`
-2. Create the database: `npx wrangler d1 create safe-your-eyes-feedback`
+1. Sign in: `bunx wrangler login`
+2. Create the database: `bunx wrangler d1 create safe-your-eyes-feedback`
 3. Copy `database_id` to `wrangler.jsonc`.
-4. Create the table: `npx wrangler d1 execute safe-your-eyes-feedback --remote --file schema.sql`
-5. Set the Resend API key: `npx wrangler secret put RESEND_API_KEY`
-6. Set the email address of the Resend account: `npx wrangler secret put NOTIFY_EMAIL`
-7. Deploy the Worker: `npx wrangler deploy`
+4. Create the table: `bunx wrangler d1 execute safe-your-eyes-feedback --remote --file schema.sql`
+5. Set the Resend API key: `bunx wrangler secret put RESEND_API_KEY`
+6. Set the email address of the Resend account: `bunx wrangler secret put NOTIFY_EMAIL`
+7. Deploy the Worker: `bunx wrangler deploy`
 
 ## Read feedback
 
 ```bash
-npx wrangler d1 execute safe-your-eyes-feedback --remote --command "SELECT * FROM feedback ORDER BY id DESC LIMIT 50"
+bunx wrangler d1 execute safe-your-eyes-feedback --remote --command "SELECT * FROM feedback ORDER BY id DESC LIMIT 50"
 ```

@@ -681,6 +681,44 @@ pub(crate) fn cozy_input_with_disabled(
         .disabled_style(|s| s.opacity(0.45))
 }
 
+pub(crate) fn cozy_text_area(
+    placeholder: impl IntoReactive<String>,
+    value: impl Fn() -> String + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    max_length: u32,
+    on_change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    input()
+        .multiline(true)
+        .max_length(max_length)
+        .value(value)
+        .disabled(disabled)
+        .readonly(disabled)
+        .on_change(move |raw: &str| {
+            if !disabled() {
+                on_change(raw);
+            }
+        })
+        .placeholder(placeholder)
+        .placeholder_color(|| color(colors::TEXT_DISABLED))
+        .caret_color(|| color(colors::ACCENT))
+        .h(px(96.0))
+        .px_3()
+        .py_2()
+        .text_sm()
+        .text_color(colors::TEXT_PRIMARY)
+        .rounded(radii::ELEMENT)
+        .bg(colors::BACKGROUND_SURFACE)
+        .border_1()
+        .border_color(colors::BORDER_EMPHASIZED)
+        .transition_colors()
+        .duration(motion::CONTROL_MS)
+        .ease_out()
+        .hover(|s| s.border_color(colors::TEXT_DISABLED))
+        .focus(|s| s.border_color(colors::FOCUS_RING))
+        .disabled_style(|s| s.opacity(0.45))
+}
+
 pub(crate) fn sidebar_nav_indicator(active_index: impl Fn() -> u8 + 'static) -> impl IntoElement {
     let step = SIDEBAR_ITEM_HEIGHT + SIDEBAR_ITEM_GAP;
     view()

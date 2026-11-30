@@ -96,6 +96,14 @@ pub(crate) struct UiText {
     #[cfg(not(feature = "msstore"))]
     pub checking_button: &'static str,
 
+    pub feedback_title: &'static str,
+    pub feedback_caption: &'static str,
+    pub feedback_privacy: &'static str,
+    pub feedback_message_placeholder: &'static str,
+    pub feedback_contact_placeholder: &'static str,
+    pub feedback_send: &'static str,
+    pub feedback_sending: &'static str,
+
     pub support_title: &'static str,
     pub support_caption: &'static str,
     pub support_button: &'static str,
@@ -228,6 +236,14 @@ const EN_TEXT: UiText = UiText {
     #[cfg(not(feature = "msstore"))]
     checking_button: "Checking...",
 
+    feedback_title: "Feedback",
+    feedback_caption: "Tell us about a problem or an idea.",
+    feedback_privacy: "The app sends your message, contact, app version, operating system, processor type, and language. The app sends this data only when you press Send Feedback.",
+    feedback_message_placeholder: "Write your message (maximum 2000 characters)",
+    feedback_contact_placeholder: "Email or other contact (optional, maximum 200 characters)",
+    feedback_send: "Send Feedback",
+    feedback_sending: "Sending...",
+
     support_title: "Support Safe Your Eyes",
     support_caption: "Built in Rust with Native Shell (nsh) and the Cozy Design System for minimal footprint.",
     support_button: "Buy Me a Coffee",
@@ -359,6 +375,14 @@ const VI_TEXT: UiText = UiText {
     check_for_updates: "Kiểm tra cập nhật",
     #[cfg(not(feature = "msstore"))]
     checking_button: "Đang kiểm tra...",
+
+    feedback_title: "Góp ý",
+    feedback_caption: "Hãy cho chúng tôi biết lỗi bạn gặp hoặc ý tưởng của bạn.",
+    feedback_privacy: "App gửi nội dung góp ý, thông tin liên hệ, phiên bản app, hệ điều hành, loại bộ xử lý và ngôn ngữ. App chỉ gửi khi bạn bấm Gửi góp ý.",
+    feedback_message_placeholder: "Viết góp ý của bạn (tối đa 2000 ký tự)",
+    feedback_contact_placeholder: "Email hoặc liên hệ khác (không bắt buộc, tối đa 200 ký tự)",
+    feedback_send: "Gửi góp ý",
+    feedback_sending: "Đang gửi...",
 
     support_title: "Ủng hộ Safe Your Eyes",
     support_caption: "Xây dựng bằng Rust với Native Shell (nsh) và Cozy Design System để tối ưu gọn nhẹ.",
@@ -628,6 +652,30 @@ impl UpdateStatusMessage {
             }
             (Locale::Vi, Self::OpenDownloadFailed(err)) => {
                 format!("Không thể mở trang tải xuống: {err}")
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FeedbackStatus {
+    Sending,
+    Sent,
+    Failed(String),
+}
+
+impl FeedbackStatus {
+    #[must_use]
+    pub(crate) fn format(&self, locale: Locale) -> String {
+        match (locale, self) {
+            (_, Self::Sending) => ui_text(locale).feedback_sending.to_owned(),
+            (Locale::En, Self::Sent) => "The app sent your feedback. Thank you.".to_owned(),
+            (Locale::Vi, Self::Sent) => "Đã gửi góp ý. Cảm ơn bạn.".to_owned(),
+            (Locale::En, Self::Failed(err)) => {
+                format!("The app did not send your feedback: {err}. Try again later.")
+            }
+            (Locale::Vi, Self::Failed(err)) => {
+                format!("Chưa gửi được góp ý: {err}. Hãy thử lại sau.")
             }
         }
     }

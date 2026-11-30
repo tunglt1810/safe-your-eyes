@@ -7,6 +7,9 @@
 # Agent orchestration metadata
 /.agents/
 
+# Cloudflare Wrangler local state
+.wrangler/
+
 # Editor & OS clutter
 *.swp
 *.swo

@@ -323,6 +323,17 @@ Status banners and destructive buttons pair `warning-muted` / `error-muted` fill
 5. On macOS, on read-only installations, or after a self-update error, the app opens the public GitHub Pages download URL (`https://tunglt1810.github.io/safe-your-eyes/`). When Homebrew Cask is detected on macOS, the app also shows the `brew upgrade --cask safe-your-eyes` command.
 6. Building with the `msstore` Cargo feature (`--features msstore`) disables all in-app update behavior for Microsoft Store MSIX packages: the daemon does not run background update checks or binary replacement, `TrayHandle` omits the update menu item, the sidebar omits the update badge, and the `About & Support` tab shows `"Updates are managed by Microsoft Store."` with the installed version while keeping the `Support Safe Your Eyes` section.
 
+### 10.4 Feedback
+
+1. The About & Support tab shows the **Feedback** section on all builds, including builds with the `msstore` feature.
+2. The section has a message field (1 to 2000 characters) and an optional contact field (maximum 200 characters).
+3. `Send Feedback` is disabled while the input is not valid and while the app sends feedback.
+4. The app sends feedback only when the user presses `Send Feedback`.
+5. The app sends an HTTPS `POST` request with JSON to `FEEDBACK_URL`. The JSON fields are `message`, `contact`, `app_version`, `os`, `arch`, and `locale`.
+6. After a successful request, the app clears the message field. After a failed request, the app keeps the input and shows an error banner.
+7. The Worker in `workers/feedback` validates each request and writes the fields to a Cloudflare D1 database.
+8. The Worker limits each IP address to 3 requests in 60 seconds. Cloudflare applies the limit separately in each location. The Worker does not save the IP address.
+
 ## 11. CLI Contract (`safe-your-eyes`)
 
 Global options:

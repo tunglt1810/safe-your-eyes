@@ -11,16 +11,19 @@ use nsh_core::element::desktop::{current_window, quit, set_quit_mode, title_bar,
 use nsh_core::prelude::*;
 use sye_core::config::{BreakSpec, BreakType, Config, ThemeMode};
 use sye_core::scheduler::{SchedulerState, StatusSnapshot};
-use sye_core::{Locale, UpdateInfo, UpdateStrategy, localize_exercise_name};
+use sye_core::{
+    Locale, MAX_FEEDBACK_MESSAGE_CHARS, UpdateInfo, UpdateStrategy, is_valid_feedback,
+    localize_exercise_name,
+};
 
 use crate::UiError;
-#[cfg(not(feature = "msstore"))]
-use crate::i18n::{UpdateStatusMessage, format_homebrew_upgrade_hint};
 use crate::i18n::{
-    format_config_error, format_exercise_index_oob, format_kpi_cadence, format_kpi_max_skips,
-    format_support_link_caption, format_version_summary, format_waiting_a11y,
+    FeedbackStatus, format_config_error, format_exercise_index_oob, format_kpi_cadence,
+    format_kpi_max_skips, format_support_link_caption, format_version_summary, format_waiting_a11y,
     format_window_index_oob, format_window_pattern_empty, ui_text,
 };
+#[cfg(not(feature = "msstore"))]
+use crate::i18n::{UpdateStatusMessage, format_homebrew_upgrade_hint};
 use crate::overlay::format_mm_ss;
 #[cfg(not(feature = "msstore"))]
 use crate::theme::DOWNLOAD_PAGE_URL;
@@ -30,11 +33,12 @@ use crate::theme::{
 };
 use crate::ui::{
     CountdownPillState, CountdownTone, KpiTone, app_icon, countdown_status_pill, cozy_input,
-    cozy_input_with_disabled, cozy_switch, cozy_switch_with_disabled, destructive_button,
-    destructive_button_with_disabled, language_toggle_button, page_heading, pastel_kpi_card,
-    primary_button_with_disabled, secondary_button, secondary_button_with_disabled,
-    section_divider, section_header, sidebar_nav_indicator, sidebar_nav_item, stagger_item,
-    status_banner, support_link, support_qr_card, theme_toggle_button,
+    cozy_input_with_disabled, cozy_switch, cozy_switch_with_disabled, cozy_text_area,
+    destructive_button, destructive_button_with_disabled, language_toggle_button, page_heading,
+    pastel_kpi_card, primary_button_with_disabled, secondary_button,
+    secondary_button_with_disabled, section_divider, section_header, sidebar_nav_indicator,
+    sidebar_nav_item, stagger_item, status_banner, support_link, support_qr_card,
+    theme_toggle_button,
 };
 #[cfg(not(feature = "msstore"))]
 use crate::ui::{external_link_button, version_update_badge};
@@ -448,6 +452,7 @@ pub type CheckUpdatesCallback = Arc<dyn Fn() -> Result<Option<UpdateInfo>, Strin
 pub type ApplyUpdateCallback =
     Arc<dyn Fn(&str) -> Result<ApplyUpdateOutcome, String> + Send + Sync>;
 pub type OpenUrlCallback = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+pub type FeedbackCallback = Arc<dyn Fn(&str, &str, Locale) -> Result<(), String> + Send + Sync>;
 pub type StatusPollCallback = Arc<dyn Fn() -> Option<StatusSnapshot> + Send + Sync>;
 
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -532,6 +537,7 @@ struct SettingsLaunch {
     theme_hooks: ThemeTransitionHooks,
     update_config: SettingsUpdateConfig,
     status_config: SettingsStatusConfig,
+    on_send_feedback: Option<FeedbackCallback>,
     on_window_ready: Option<WindowReadyCallback>,
 }
 
@@ -1522,6 +1528,147 @@ fn trigger_update_badge_action(
     }
 }
 
+#[derive(Clone, Copy)]
+struct FeedbackUiState {
+    message: Signal<String>,
+    contact: Signal<String>,
+    status: Signal<Option<FeedbackStatus>>,
+}
+
+impl FeedbackUiState {
+    fn is_sending(self) -> bool {
+        self.status
+            .with(|s| matches!(s, Some(FeedbackStatus::Sending)))
+    }
+
+    fn can_send(self) -> bool {
+        !self.is_sending()
+            && self.message.with(|message| {
+                self.contact
+                    .with(|contact| is_valid_feedback(message, contact))
+            })
+    }
+}
+
+fn poll_feedback_worker(rx: Rc<mpsc::Receiver<Result<(), String>>>, state: FeedbackUiState) {
+    let result = match rx.try_recv() {
+        Err(mpsc::TryRecvError::Empty) => {
+            drop(set_timeout(Duration::from_millis(25), move || {
+                poll_feedback_worker(rx, state);
+            }));
+            return;
+        }
+        Ok(result) => result,
+        Err(err @ mpsc::TryRecvError::Disconnected) => Err(err.to_string()),
+    };
+    state.status.set(Some(match result {
+        Ok(()) => {
+            state.message.set(String::new());
+            FeedbackStatus::Sent
+        }
+        Err(err) => FeedbackStatus::Failed(err),
+    }));
+}
+
+fn start_send_feedback(state: FeedbackUiState, callback: FeedbackCallback, locale: Locale) {
+    state.status.set(Some(FeedbackStatus::Sending));
+    let message = state.message.get_untracked();
+    let contact = state.contact.get_untracked();
+    let (tx, rx) = mpsc::channel();
+    let _ = std::thread::Builder::new()
+        .name("sye-settings-feedback".to_owned())
+        .spawn(move || {
+            let _ = tx.send(callback(&message, &contact, locale));
+        });
+    poll_feedback_worker(Rc::new(rx), state);
+}
+
+fn feedback_section(
+    active_locale: Memo<Locale>,
+    state: FeedbackUiState,
+    on_send_feedback: Option<FeedbackCallback>,
+    animate: bool,
+    start_index: usize,
+) -> impl IntoElement {
+    let status_banner_for = move |is_error: bool| {
+        when(
+            move || {
+                state.status.with(|s| {
+                    s.as_ref()
+                        .is_some_and(|s| matches!(s, FeedbackStatus::Failed(_)) == is_error)
+                })
+            },
+            move || {
+                status_banner(is_error, move || {
+                    state.status.with(|s| {
+                        s.as_ref()
+                            .map_or_else(String::new, |s| s.format(active_locale.get()))
+                    })
+                })
+            },
+        )
+    };
+    view()
+        .gap_3()
+        .child(stagger_item(
+            start_index,
+            animate,
+            section_header(
+                move || ui_text(active_locale.get()).feedback_title,
+                move || ui_text(active_locale.get()).feedback_caption,
+            ),
+        ))
+        .child(stagger_item(
+            start_index + 1,
+            animate,
+            cozy_text_area(
+                move || {
+                    ui_text(active_locale.get())
+                        .feedback_message_placeholder
+                        .to_owned()
+                },
+                move || state.message.get(),
+                move || state.is_sending(),
+                MAX_FEEDBACK_MESSAGE_CHARS as u32,
+                move |raw| state.message.set(raw.to_owned()),
+            ),
+        ))
+        .child(stagger_item(
+            start_index + 2,
+            animate,
+            cozy_input_with_disabled(
+                move || {
+                    ui_text(active_locale.get())
+                        .feedback_contact_placeholder
+                        .to_owned()
+                },
+                move || state.contact.get(),
+                move || state.is_sending(),
+                move |raw| state.contact.set(raw.to_owned()),
+            ),
+        ))
+        .child(
+            text(move || ui_text(active_locale.get()).feedback_privacy)
+                .text_xs()
+                .text_color(colors::TEXT_SECONDARY),
+        )
+        .child(status_banner_for(false))
+        .child(status_banner_for(true))
+        .child(stagger_item(
+            start_index + 3,
+            animate,
+            view().flex_row().child(primary_button_with_disabled(
+                move || ui_text(active_locale.get()).feedback_send,
+                move || !state.can_send(),
+                move || {
+                    if let Some(callback) = on_send_feedback.clone() {
+                        start_send_feedback(state, callback, active_locale.get_untracked());
+                    }
+                },
+            )),
+        ))
+}
+
 fn support_section(
     active_locale: Memo<Locale>,
     animate: bool,
@@ -1567,7 +1714,12 @@ fn support_section(
 }
 
 #[cfg(feature = "msstore")]
-fn about_section(active_locale: Memo<Locale>, animate: bool) -> impl IntoElement {
+fn about_section(
+    active_locale: Memo<Locale>,
+    feedback_ui: FeedbackUiState,
+    on_send_feedback: Option<FeedbackCallback>,
+    animate: bool,
+) -> impl IntoElement {
     view()
         .gap_5()
         .child(
@@ -1593,19 +1745,29 @@ fn about_section(active_locale: Memo<Locale>, animate: bool) -> impl IntoElement
                 )),
         )
         .child(stagger_item(2, animate, section_divider()))
-        .child(support_section(active_locale, animate, 3))
+        .child(feedback_section(
+            active_locale,
+            feedback_ui,
+            on_send_feedback,
+            animate,
+            3,
+        ))
+        .child(stagger_item(7, animate, section_divider()))
+        .child(support_section(active_locale, animate, 8))
 }
 
 #[cfg(not(feature = "msstore"))]
 #[expect(
     clippy::too_many_arguments,
-    reason = "About section wires update callbacks, active locale, and animation state"
+    reason = "About section wires update and feedback callbacks, active locale, and animation state"
 )]
 fn about_section(
     vm: Signal<SettingsViewModel>,
     active_locale: Memo<Locale>,
     outcome_sink: Arc<Mutex<Option<SettingsOutcome>>>,
     update_ui: UpdateUiState,
+    feedback_ui: FeedbackUiState,
+    on_send_feedback: Option<FeedbackCallback>,
     on_check_now: Option<CheckUpdatesCallback>,
     on_apply_update: Option<ApplyUpdateCallback>,
     quit_on_restart: bool,
@@ -1745,7 +1907,15 @@ fn about_section(
                 )),
         )
         .child(stagger_item(4, animate, section_divider()))
-        .child(support_section(active_locale, animate, 5))
+        .child(feedback_section(
+            active_locale,
+            feedback_ui,
+            on_send_feedback,
+            animate,
+            5,
+        ))
+        .child(stagger_item(9, animate, section_divider()))
+        .child(support_section(active_locale, animate, 10))
 }
 
 #[cfg(not(feature = "msstore"))]
@@ -1944,6 +2114,7 @@ pub(crate) fn build_settings_view_with_hooks(
         update_config,
         status_config,
         None,
+        None,
     )
 }
 
@@ -1959,6 +2130,7 @@ fn build_settings_view_inner(
     theme_hooks: ThemeTransitionHooks,
     update_config: SettingsUpdateConfig,
     status_config: SettingsStatusConfig,
+    on_send_feedback: Option<FeedbackCallback>,
     window_locale: Option<Signal<Locale>>,
 ) -> impl IntoElement {
     if quit_on_finish {
@@ -2056,6 +2228,12 @@ fn build_settings_view_inner(
     let on_open_download = update_config.on_open_download;
     #[cfg(feature = "msstore")]
     drop(update_config);
+
+    let feedback_ui = FeedbackUiState {
+        message: signal(String::new()),
+        contact: signal(String::new()),
+        status: signal(None),
+    };
 
     let active_tab = computed(move || vm.with(|m| m.active_tab));
     let warning_msg = computed(move || vm.with(|m| m.load_warning.clone()));
@@ -2467,7 +2645,12 @@ fn build_settings_view_inner(
                     move || {
                         #[cfg(feature = "msstore")]
                         {
-                            about_section(active_locale, has_switched_tab.get_untracked())
+                            about_section(
+                                active_locale,
+                                feedback_ui,
+                                on_send_feedback.clone(),
+                                has_switched_tab.get_untracked(),
+                            )
                         }
                         #[cfg(not(feature = "msstore"))]
                         {
@@ -2476,6 +2659,8 @@ fn build_settings_view_inner(
                                 active_locale,
                                 Arc::clone(&about_sink),
                                 update_ui,
+                                feedback_ui,
+                                on_send_feedback.clone(),
                                 on_check_now.clone(),
                                 on_apply_update.clone(),
                                 quit_on_finish,
@@ -2650,6 +2835,7 @@ fn SettingsRoot() -> impl IntoElement {
                     launch.theme_hooks,
                     launch.update_config,
                     launch.status_config,
+                    launch.on_send_feedback,
                     Some(window_locale),
                 )
                 .into_element()
@@ -2678,6 +2864,7 @@ pub fn run_settings_with_hooks(
     theme_hooks: ThemeTransitionHooks,
     update_config: SettingsUpdateConfig,
     status_config: SettingsStatusConfig,
+    on_send_feedback: Option<FeedbackCallback>,
     on_window_ready: Option<WindowReadyCallback>,
     system_locale: Locale,
 ) -> Result<SettingsOutcome, UiError> {
@@ -2699,6 +2886,7 @@ pub fn run_settings_with_hooks(
         theme_hooks,
         update_config,
         status_config,
+        on_send_feedback,
         on_window_ready,
     });
     drop(guard);
@@ -3876,6 +4064,75 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn nsh_headless_feedback_sends_and_keeps_text_on_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        static SENT: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+        static FEEDBACK_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+        let dir = RepoTempDir::new("headless-feedback")?;
+        if let Ok(mut guard) = FEEDBACK_PATH.lock() {
+            *guard = Some(dir.file("feedback.toml"));
+        }
+
+        #[component]
+        fn TestFeedbackSettings() -> impl IntoElement {
+            let path = FEEDBACK_PATH
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .unwrap_or_default();
+            build_settings_view_inner(
+                SettingsViewModel::load(path),
+                Arc::new(Mutex::new(None)),
+                false,
+                None,
+                ThemeTransitionHooks::default(),
+                SettingsUpdateConfig::default(),
+                SettingsStatusConfig::default(),
+                Some(Arc::new(|message, contact, _| {
+                    let mut sent = SENT.lock().map_err(|e| e.to_string())?;
+                    sent.push((message.to_owned(), contact.to_owned()));
+                    if sent.len() == 1 {
+                        Err("offline".to_owned())
+                    } else {
+                        Ok(())
+                    }
+                })),
+                None,
+            )
+        }
+
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(920.0), Points(1600.0)),
+            ..EngineConfig::new(Root::of::<TestFeedbackSettings>())
+        })
+        .map_err(|e| e.to_string())?;
+        app.wait_for("About & Support")?;
+        app.press("About & Support")?;
+        app.wait_for("Send Feedback")?;
+        assert!(app.press("Send Feedback").is_err());
+
+        let message = ui_text(Locale::En).feedback_message_placeholder;
+        let contact = ui_text(Locale::En).feedback_contact_placeholder;
+        app.type_text(&format!("text:{message}"), "The timer stops")?;
+        app.type_text(&format!("text:{contact}"), "me@example.com")?;
+        app.press("Send Feedback")?;
+        app.wait_for("The app did not send your feedback: offline. Try again later.")?;
+
+        app.press("Send Feedback")?;
+        app.wait_for("The app sent your feedback. Thank you.")?;
+        assert!(app.press("Send Feedback").is_err());
+        let expected = ("The timer stops".to_owned(), "me@example.com".to_owned());
+        assert_eq!(
+            SENT.lock().map(|g| g.clone()).unwrap_or_default(),
+            vec![expected.clone(), expected]
+        );
+        Ok(())
+    }
+
     #[cfg(feature = "msstore")]
     #[test]
     fn nsh_headless_msstore_hides_in_app_updater_and_keeps_support()
@@ -3936,6 +4193,7 @@ mod tests {
         assert!(app.shows(concat!("Current version: v", env!("CARGO_PKG_VERSION"))));
         assert!(app.shows("Buy Me a Coffee"));
         assert!(app.shows("Scan to Buy Me a Coffee"));
+        assert!(app.shows("Send Feedback"));
         assert!(!app.shows("Check for Updates"));
         assert!(!app.shows("Check for updates automatically"));
         assert!(!app.shows("Update & Restart"));
@@ -4962,6 +5220,7 @@ mod tests {
                 theme_hooks: ThemeTransitionHooks::default(),
                 update_config: SettingsUpdateConfig::default(),
                 status_config: SettingsStatusConfig::default(),
+                on_send_feedback: None,
                 on_window_ready: Some(Arc::new(move || {
                     ready_counter.fetch_add(1, Ordering::SeqCst);
                 })),

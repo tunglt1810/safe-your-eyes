@@ -2,7 +2,7 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
-## [Unreleased]
+## [0.6.1] - 2026-11-30
 
 ### Added
 

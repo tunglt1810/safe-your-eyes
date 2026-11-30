@@ -19,10 +19,10 @@ pub use overlay::{
 };
 pub use settings::{
     ApplyUpdateCallback, ApplyUpdateOutcome, AutostartChangeCallback, CheckUpdatesCallback,
-    OpenUrlCallback, SettingsOutcome, SettingsStatusConfig, SettingsTab, SettingsUpdateConfig,
-    SettingsViewModel, SnapshotCancelCallback, SnapshotCaptureCallback, SnapshotRevealCallback,
-    StatusPollCallback, SystemPrefersDarkCallback, ThemeChangeCallback, ThemeTransitionHooks,
-    WindowReadyCallback, run_settings_with_hooks,
+    FeedbackCallback, OpenUrlCallback, SettingsOutcome, SettingsStatusConfig, SettingsTab,
+    SettingsUpdateConfig, SettingsViewModel, SnapshotCancelCallback, SnapshotCaptureCallback,
+    SnapshotRevealCallback, StatusPollCallback, SystemPrefersDarkCallback, ThemeChangeCallback,
+    ThemeTransitionHooks, WindowReadyCallback, run_settings_with_hooks,
 };
 pub use theme::{DOWNLOAD_PAGE_URL, SUPPORT_URL};
 

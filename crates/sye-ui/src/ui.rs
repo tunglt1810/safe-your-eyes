@@ -391,18 +391,20 @@ pub(crate) fn countdown_status_pill(
         ))
 }
 
+pub(crate) fn section_title(title: impl IntoReactive<SharedString>) -> impl IntoElement {
+    text(title)
+        .text_base()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(colors::TEXT_PRIMARY)
+}
+
 pub(crate) fn section_header(
     title: impl IntoReactive<SharedString>,
     caption: impl IntoReactive<SharedString>,
 ) -> impl IntoElement {
     view()
         .gap_1()
-        .child(
-            text(title)
-                .text_base()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors::TEXT_PRIMARY),
-        )
+        .child(section_title(title))
         .child(text(caption).text_xs().text_color(colors::TEXT_SECONDARY))
 }
 
@@ -681,6 +683,44 @@ pub(crate) fn cozy_input_with_disabled(
         .disabled_style(|s| s.opacity(0.45))
 }
 
+pub(crate) fn cozy_text_area(
+    placeholder: impl IntoReactive<String>,
+    value: impl Fn() -> String + 'static,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    max_length: u32,
+    on_change: impl Fn(&str) + 'static,
+) -> impl IntoElement {
+    input()
+        .multiline(true)
+        .max_length(max_length)
+        .value(value)
+        .disabled(disabled)
+        .readonly(disabled)
+        .on_change(move |raw: &str| {
+            if !disabled() {
+                on_change(raw);
+            }
+        })
+        .placeholder(placeholder)
+        .placeholder_color(|| color(colors::TEXT_DISABLED))
+        .caret_color(|| color(colors::ACCENT))
+        .h(px(64.0))
+        .px_3()
+        .py_2()
+        .text_sm()
+        .text_color(colors::TEXT_PRIMARY)
+        .rounded(radii::ELEMENT)
+        .bg(colors::BACKGROUND_SURFACE)
+        .border_1()
+        .border_color(colors::BORDER_EMPHASIZED)
+        .transition_colors()
+        .duration(motion::CONTROL_MS)
+        .ease_out()
+        .hover(|s| s.border_color(colors::TEXT_DISABLED))
+        .focus(|s| s.border_color(colors::FOCUS_RING))
+        .disabled_style(|s| s.opacity(0.45))
+}
+
 pub(crate) fn sidebar_nav_indicator(active_index: impl Fn() -> u8 + 'static) -> impl IntoElement {
     let step = SIDEBAR_ITEM_HEIGHT + SIDEBAR_ITEM_GAP;
     view()
@@ -843,10 +883,10 @@ pub(crate) fn build_support_qr_matrix() -> Option<&'static (usize, Box<[bool]>)>
         .as_ref()
 }
 
-pub(crate) fn support_qr_card(caption: impl IntoReactive<SharedString>) -> impl IntoElement {
+pub(crate) fn support_qr_card(label: impl IntoReactive<SharedString>) -> impl IntoElement {
     let qr_bg = rgb(0xFFFEF7);
     let qr_fg = rgb(0x261101);
-    let module_px = 3.5_f32;
+    let module_px = 2.5_f32;
 
     let mut grid = view().gap(px(0.0));
     if let Some((width, modules)) = build_support_qr_matrix() {
@@ -864,24 +904,15 @@ pub(crate) fn support_qr_card(caption: impl IntoReactive<SharedString>) -> impl 
     }
 
     view()
-        .items_center()
-        .gap_2()
+        .accessible(true)
+        .label(label)
         .flex_shrink_0()
-        .child(
-            view()
-                .p_3()
-                .rounded(radii::CONTAINER)
-                .bg(qr_bg)
-                .border_1()
-                .border_color(colors::BORDER_EMPHASIZED)
-                .child(grid),
-        )
-        .child(
-            text(caption)
-                .text_xs()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(colors::TEXT_SECONDARY),
-        )
+        .p_2()
+        .rounded(radii::CONTAINER)
+        .bg(qr_bg)
+        .border_1()
+        .border_color(colors::BORDER_EMPHASIZED)
+        .child(grid)
 }
 
 #[cfg(test)]

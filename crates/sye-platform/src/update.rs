@@ -12,6 +12,8 @@ use sye_core::{
     release_checksums_url, resolve_release_asset_name,
 };
 
+use crate::tls::platform_tls_config;
+
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_CHECKSUM_BYTES: u64 = 64 * 1024;
@@ -147,6 +149,7 @@ pub fn check_latest_version(current_version: &str) -> Result<String, PlatformErr
 fn fetch_latest_version_via_api(user_agent: &str) -> Result<String, PlatformError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(CHECK_TIMEOUT))
+        .tls_config(platform_tls_config())
         .build()
         .into();
 
@@ -172,6 +175,7 @@ fn fetch_latest_version_via_api(user_agent: &str) -> Result<String, PlatformErro
 fn fetch_latest_version_via_redirect(user_agent: &str) -> Result<String, PlatformError> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(CHECK_TIMEOUT))
+        .tls_config(platform_tls_config())
         .max_redirects(0)
         .http_status_as_error(false)
         .build()
@@ -256,6 +260,7 @@ pub fn apply_self_update_to_path(
     let user_agent = format!("safe-your-eyes/{current_version}");
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(DOWNLOAD_TIMEOUT))
+        .tls_config(platform_tls_config())
         .build()
         .into();
 

@@ -240,6 +240,16 @@ fn run_settings_and_sync_autostart(paths: &AppPaths) -> ExitCode {
         })),
     };
 
+    let on_send_feedback: sye_ui::FeedbackCallback = Arc::new(|message, contact, locale| {
+        let locale = match locale {
+            sye_core::Locale::En => "en",
+            sye_core::Locale::Vi => "vi",
+        };
+        let feedback = sye_core::Feedback::new(message, contact, env!("CARGO_PKG_VERSION"), locale)
+            .ok_or(sye_core::FeedbackError::Rejected)?;
+        sye_platform::send_feedback(sye_core::FEEDBACK_URL, &feedback)
+    });
+
     #[cfg(target_os = "macos")]
     let theme_hooks = sye_ui::ThemeTransitionHooks {
         on_theme_change: Some(Arc::new(sye_platform::sync_own_windows_appearance)),
@@ -267,6 +277,7 @@ fn run_settings_and_sync_autostart(paths: &AppPaths) -> ExitCode {
         theme_hooks,
         update_config,
         status_config,
+        Some(on_send_feedback),
         on_window_ready,
         system_locale,
     ) {

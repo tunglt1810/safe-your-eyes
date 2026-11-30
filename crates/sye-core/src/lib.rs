@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub mod chime;
 pub mod config;
+pub mod feedback;
 pub mod i18n;
 pub mod ipc;
 pub mod policies;
@@ -90,6 +91,10 @@ pub use config::{
     AudibleAlertConfig, BreakSpec, BreakType, CONFIG_SCHEMA_VERSION, Config, ConfigError,
     DEFAULT_LONG_BREAK_NAMES, DEFAULT_SHORT_BREAK_NAMES, DoNotDisturbConfig, SkipLimitConfig,
     SmartPauseConfig, ThemeMode, ValidationError,
+};
+pub use feedback::{
+    FEEDBACK_URL, Feedback, FeedbackError, MAX_FEEDBACK_CONTACT_CHARS, MAX_FEEDBACK_MESSAGE_CHARS,
+    is_valid_feedback,
 };
 pub use i18n::{LanguageMode, Locale, localize_exercise_name};
 pub use ipc::{

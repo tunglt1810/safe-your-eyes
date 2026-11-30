@@ -2,6 +2,20 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
+## [Unreleased]
+
+### Added
+
+- About & Support settings: add a Feedback form that sends feedback to a Cloudflare Worker.
+
+### Changed
+
+- About & Support settings: use a compact layout.
+
+### Fixed
+
+- Update checks and downloads: use the OS certificate store so that they work behind a TLS inspection proxy that the OS trusts.
+
 ## [0.6.0] - 2026-11-29
 
 ### Added

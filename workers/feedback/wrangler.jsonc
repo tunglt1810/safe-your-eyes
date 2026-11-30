@@ -1,0 +1,21 @@
+{
+  "name": "safe-your-eyes-feedback",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "triggers": { "crons": ["0 3 * * *"] },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "safe-your-eyes-feedback",
+      "database_id": "ad658d29-c210-4af0-ae0c-2e62ea11f23e"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "RATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 3, "period": 60 }
+    }
+  ]
+}

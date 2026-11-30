@@ -9,6 +9,7 @@ mod autostart;
 mod clock;
 mod console;
 mod dnd;
+mod feedback;
 mod idle;
 mod ipc;
 mod locale;
@@ -18,6 +19,7 @@ mod paths;
 #[cfg(test)]
 mod test_util;
 mod theme_reveal;
+mod tls;
 mod tray;
 #[cfg(not(feature = "msstore"))]
 mod update;
@@ -35,6 +37,7 @@ pub use console::{
     mark_own_windows_fullscreen, sync_own_windows_appearance, take_foreground_for_own_window,
 };
 pub use dnd::SystemDndProvider;
+pub use feedback::send_feedback;
 pub use idle::SystemIdleProvider;
 pub use ipc::{DEFAULT_IPC_TIMEOUT, IpcClient, IpcError, IpcServer};
 pub use locale::detect_system_locale;

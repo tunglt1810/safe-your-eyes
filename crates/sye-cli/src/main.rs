@@ -246,9 +246,8 @@ fn run_settings_and_sync_autostart(paths: &AppPaths) -> ExitCode {
             sye_core::Locale::Vi => "vi",
         };
         let feedback = sye_core::Feedback::new(message, contact, env!("CARGO_PKG_VERSION"), locale)
-            .ok_or("invalid feedback")?;
+            .ok_or(sye_core::FeedbackError::Rejected)?;
         sye_platform::send_feedback(sye_core::FEEDBACK_URL, &feedback)
-            .map_err(|err| err.to_string())
     });
 
     #[cfg(target_os = "macos")]

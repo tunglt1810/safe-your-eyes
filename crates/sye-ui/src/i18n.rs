@@ -1,7 +1,7 @@
 #[cfg(not(feature = "msstore"))]
 use sye_core::HOMEBREW_UPGRADE_COMMAND;
 use sye_core::config::{BreakType, ConfigError, ThemeMode};
-use sye_core::{LanguageMode, Locale};
+use sye_core::{FeedbackError, LanguageMode, Locale};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct UiText {
@@ -631,23 +631,36 @@ impl UpdateStatusMessage {
 pub(crate) enum FeedbackStatus {
     Sending,
     Sent,
-    Failed(String),
+    Failed(FeedbackError),
 }
 
 impl FeedbackStatus {
     #[must_use]
     pub(crate) fn format(&self, locale: Locale) -> String {
         match (locale, self) {
-            (_, Self::Sending) => ui_text(locale).feedback_sending.to_owned(),
-            (Locale::En, Self::Sent) => "The app sent your feedback. Thank you.".to_owned(),
-            (Locale::Vi, Self::Sent) => "Đã gửi góp ý. Cảm ơn bạn.".to_owned(),
-            (Locale::En, Self::Failed(err)) => {
-                format!("The app did not send your feedback: {err}. Try again later.")
+            (_, Self::Sending) => ui_text(locale).feedback_sending,
+            (Locale::En, Self::Sent) => "The app sent your feedback. Thank you.",
+            (Locale::Vi, Self::Sent) => "Đã gửi góp ý. Cảm ơn bạn.",
+            (Locale::En, Self::Failed(FeedbackError::RateLimited)) => {
+                "You sent too much feedback. Wait one minute. Then try again."
             }
-            (Locale::Vi, Self::Failed(err)) => {
-                format!("Chưa gửi được góp ý: {err}. Hãy thử lại sau.")
+            (Locale::Vi, Self::Failed(FeedbackError::RateLimited)) => {
+                "Bạn đã gửi quá nhiều góp ý. Hãy chờ một phút rồi thử lại."
+            }
+            (Locale::En, Self::Failed(FeedbackError::Rejected)) => {
+                "The server did not accept your feedback. Change the text. Then try again."
+            }
+            (Locale::Vi, Self::Failed(FeedbackError::Rejected)) => {
+                "Máy chủ không nhận góp ý này. Hãy sửa nội dung rồi thử lại."
+            }
+            (Locale::En, Self::Failed(FeedbackError::Failed)) => {
+                "The app did not send your feedback. Make sure that the internet connection works. Then try again."
+            }
+            (Locale::Vi, Self::Failed(FeedbackError::Failed)) => {
+                "Chưa gửi được góp ý. Hãy kiểm tra kết nối mạng rồi thử lại."
             }
         }
+        .to_owned()
     }
 }
 

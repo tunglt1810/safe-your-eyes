@@ -12,8 +12,8 @@ use nsh_core::prelude::*;
 use sye_core::config::{BreakSpec, BreakType, Config, ThemeMode};
 use sye_core::scheduler::{SchedulerState, StatusSnapshot};
 use sye_core::{
-    Locale, MAX_FEEDBACK_MESSAGE_CHARS, UpdateInfo, UpdateStrategy, is_valid_feedback,
-    localize_exercise_name,
+    FeedbackError, Locale, MAX_FEEDBACK_MESSAGE_CHARS, UpdateInfo, UpdateStrategy,
+    is_valid_feedback, localize_exercise_name,
 };
 
 use crate::UiError;
@@ -453,7 +453,8 @@ pub type CheckUpdatesCallback = Arc<dyn Fn() -> Result<Option<UpdateInfo>, Strin
 pub type ApplyUpdateCallback =
     Arc<dyn Fn(&str) -> Result<ApplyUpdateOutcome, String> + Send + Sync>;
 pub type OpenUrlCallback = Arc<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
-pub type FeedbackCallback = Arc<dyn Fn(&str, &str, Locale) -> Result<(), String> + Send + Sync>;
+pub type FeedbackCallback =
+    Arc<dyn Fn(&str, &str, Locale) -> Result<(), FeedbackError> + Send + Sync>;
 pub type StatusPollCallback = Arc<dyn Fn() -> Option<StatusSnapshot> + Send + Sync>;
 
 const STATUS_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -1549,9 +1550,19 @@ impl FeedbackUiState {
                     .with(|contact| is_valid_feedback(message, contact))
             })
     }
+
+    fn edit(self, field: Signal<String>, raw: &str) {
+        if field.with(|value| value == raw) {
+            return;
+        }
+        field.set(raw.to_owned());
+        if !self.is_sending() && self.status.with(Option::is_some) {
+            self.status.set(None);
+        }
+    }
 }
 
-fn poll_feedback_worker(rx: Rc<mpsc::Receiver<Result<(), String>>>, state: FeedbackUiState) {
+fn poll_feedback_worker(rx: Rc<mpsc::Receiver<Result<(), FeedbackError>>>, state: FeedbackUiState) {
     let result = match rx.try_recv() {
         Err(mpsc::TryRecvError::Empty) => {
             drop(set_timeout(Duration::from_millis(25), move || {
@@ -1560,7 +1571,7 @@ fn poll_feedback_worker(rx: Rc<mpsc::Receiver<Result<(), String>>>, state: Feedb
             return;
         }
         Ok(result) => result,
-        Err(err @ mpsc::TryRecvError::Disconnected) => Err(err.to_string()),
+        Err(mpsc::TryRecvError::Disconnected) => Err(FeedbackError::Failed),
     };
     state.status.set(Some(match result {
         Ok(()) => {
@@ -1576,11 +1587,17 @@ fn start_send_feedback(state: FeedbackUiState, callback: FeedbackCallback, local
     let message = state.message.get_untracked();
     let contact = state.contact.get_untracked();
     let (tx, rx) = mpsc::channel();
-    let _ = std::thread::Builder::new()
+    let spawned = std::thread::Builder::new()
         .name("sye-settings-feedback".to_owned())
         .spawn(move || {
             let _ = tx.send(callback(&message, &contact, locale));
         });
+    if spawned.is_err() {
+        state
+            .status
+            .set(Some(FeedbackStatus::Failed(FeedbackError::Failed)));
+        return;
+    }
     poll_feedback_worker(Rc::new(rx), state);
 }
 
@@ -1591,6 +1608,7 @@ fn feedback_section(
     animate: bool,
     start_index: usize,
 ) -> impl IntoElement {
+    let has_callback = on_send_feedback.is_some();
     let status_banner_for = move |is_error: bool| {
         when(
             move || {
@@ -1631,7 +1649,7 @@ fn feedback_section(
                 move || state.message.get(),
                 move || state.is_sending(),
                 MAX_FEEDBACK_MESSAGE_CHARS as u32,
-                move |raw| state.message.set(raw.to_owned()),
+                move |raw| state.edit(state.message, raw),
             ),
         ))
         .child(stagger_item(
@@ -1649,11 +1667,11 @@ fn feedback_section(
                     },
                     move || state.contact.get(),
                     move || state.is_sending(),
-                    move |raw| state.contact.set(raw.to_owned()),
+                    move |raw| state.edit(state.contact, raw),
                 )))
                 .child(primary_button_with_disabled(
                     move || ui_text(active_locale.get()).feedback_send,
-                    move || !state.can_send(),
+                    move || !has_callback || !state.can_send(),
                     move || {
                         if let Some(callback) = on_send_feedback.clone() {
                             start_send_feedback(state, callback, active_locale.get_untracked());
@@ -4052,10 +4070,10 @@ mod tests {
                 SettingsUpdateConfig::default(),
                 SettingsStatusConfig::default(),
                 Some(Arc::new(|message, contact, _| {
-                    let mut sent = SENT.lock().map_err(|e| e.to_string())?;
+                    let mut sent = SENT.lock().map_err(|_| FeedbackError::Failed)?;
                     sent.push((message.to_owned(), contact.to_owned()));
                     if sent.len() == 1 {
-                        Err("offline".to_owned())
+                        Err(FeedbackError::Failed)
                     } else {
                         Ok(())
                     }
@@ -4079,11 +4097,15 @@ mod tests {
         app.type_text(&format!("text:{message}"), "The timer stops")?;
         app.type_text(&format!("text:{contact}"), "me@example.com")?;
         app.press("Send Feedback")?;
-        app.wait_for("The app did not send your feedback: offline. Try again later.")?;
+        app.wait_for(
+            "The app did not send your feedback. Make sure that the internet connection works. Then try again.",
+        )?;
 
         app.press("Send Feedback")?;
         app.wait_for("The app sent your feedback. Thank you.")?;
         assert!(app.press("Send Feedback").is_err());
+        app.type_text(&format!("text:{message}"), "Again")?;
+        assert!(!app.shows("The app sent your feedback. Thank you."));
         let expected = ("The timer stops".to_owned(), "me@example.com".to_owned());
         assert_eq!(
             SENT.lock().map(|g| g.clone()).unwrap_or_default(),

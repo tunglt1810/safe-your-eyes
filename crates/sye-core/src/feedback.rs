@@ -14,6 +14,13 @@ pub struct Feedback {
     pub locale: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeedbackError {
+    RateLimited,
+    Rejected,
+    Failed,
+}
+
 #[must_use]
 pub fn is_valid_feedback(message: &str, contact: &str) -> bool {
     let message_chars = message.trim().chars().count();

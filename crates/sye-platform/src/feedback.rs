@@ -1,14 +1,13 @@
 use std::time::Duration;
 
-use sye_core::{Feedback, PlatformError};
+use sye_core::{Feedback, FeedbackError};
 
 use crate::tls::platform_tls_config;
 
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub fn send_feedback(url: &str, feedback: &Feedback) -> Result<(), PlatformError> {
-    let body = serde_json::to_string(feedback)
-        .map_err(|err| PlatformError::Io(format!("failed to serialize feedback: {err}")))?;
+pub fn send_feedback(url: &str, feedback: &Feedback) -> Result<(), FeedbackError> {
+    let body = serde_json::to_string(feedback).map_err(|_| FeedbackError::Failed)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(SEND_TIMEOUT))
         .tls_config(platform_tls_config())
@@ -23,7 +22,11 @@ pub fn send_feedback(url: &str, feedback: &Feedback) -> Result<(), PlatformError
         )
         .send(body)
         .map(|_| ())
-        .map_err(|err| PlatformError::Io(format!("feedback request failed: {err}")))
+        .map_err(|err| match err {
+            ureq::Error::StatusCode(429) => FeedbackError::RateLimited,
+            ureq::Error::StatusCode(400 | 413) => FeedbackError::Rejected,
+            _ => FeedbackError::Failed,
+        })
 }
 
 #[cfg(test)]
@@ -35,7 +38,9 @@ mod tests {
 
     use super::*;
 
-    fn send_to_server(status: &'static str) -> Result<(bool, String), Box<dyn Error>> {
+    fn send_to_server(
+        status: &'static str,
+    ) -> Result<(Result<(), FeedbackError>, String), Box<dyn Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let url = format!("http://{}/feedback", listener.local_addr()?);
         let server = thread::spawn(move || -> std::io::Result<String> {
@@ -64,7 +69,7 @@ mod tests {
             Ok(request)
         });
         let feedback = Feedback::new("xin chào", "", "1.0.0", "vi").ok_or("invalid feedback")?;
-        let sent = send_feedback(&url, &feedback).is_ok();
+        let sent = send_feedback(&url, &feedback);
         let request = server.join().map_err(|_| "server thread failed")??;
         Ok((sent, request))
     }
@@ -72,7 +77,7 @@ mod tests {
     #[test]
     fn posts_json_and_accepts_created() -> Result<(), Box<dyn Error>> {
         let (sent, request) = send_to_server("201 Created")?;
-        assert!(sent);
+        assert_eq!(sent, Ok(()));
         assert!(request.starts_with("POST /feedback HTTP/1.1"));
         assert!(request.contains(r#""message":"xin chào","contact":null"#));
         Ok(())
@@ -80,7 +85,14 @@ mod tests {
 
     #[test]
     fn reports_http_error_status() -> Result<(), Box<dyn Error>> {
-        assert!(!send_to_server("429 Too Many Requests")?.0);
+        assert_eq!(
+            send_to_server("429 Too Many Requests")?.0,
+            Err(FeedbackError::RateLimited)
+        );
+        assert_eq!(
+            send_to_server("400 Bad Request")?.0,
+            Err(FeedbackError::Rejected)
+        );
         Ok(())
     }
 }

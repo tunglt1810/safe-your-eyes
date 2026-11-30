@@ -93,7 +93,7 @@ pub use config::{
     SmartPauseConfig, ThemeMode, ValidationError,
 };
 pub use feedback::{
-    FEEDBACK_URL, Feedback, MAX_FEEDBACK_CONTACT_CHARS, MAX_FEEDBACK_MESSAGE_CHARS,
+    FEEDBACK_URL, Feedback, FeedbackError, MAX_FEEDBACK_CONTACT_CHARS, MAX_FEEDBACK_MESSAGE_CHARS,
     is_valid_feedback,
 };
 pub use i18n::{LanguageMode, Locale, localize_exercise_name};

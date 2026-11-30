@@ -80,6 +80,7 @@ pub(crate) struct UiText {
     pub remove_button: &'static str,
 
     pub updates_title: &'static str,
+    #[cfg(feature = "msstore")]
     pub updates_caption: &'static str,
     #[cfg(not(feature = "msstore"))]
     pub check_updates_auto: &'static str,
@@ -98,7 +99,6 @@ pub(crate) struct UiText {
 
     pub feedback_title: &'static str,
     pub feedback_caption: &'static str,
-    pub feedback_privacy: &'static str,
     pub feedback_message_placeholder: &'static str,
     pub feedback_contact_placeholder: &'static str,
     pub feedback_send: &'static str,
@@ -217,12 +217,10 @@ const EN_TEXT: UiText = UiText {
     remove_button: "Remove",
 
     updates_title: "Updates",
-    #[cfg(not(feature = "msstore"))]
-    updates_caption: "Checks GitHub Releases for newer versions and verifies SHA-256 before installing.",
     #[cfg(feature = "msstore")]
     updates_caption: "Updates are managed by Microsoft Store.",
     #[cfg(not(feature = "msstore"))]
-    check_updates_auto: "Check for updates automatically",
+    check_updates_auto: "Check automatically",
     #[cfg(not(feature = "msstore"))]
     update_and_restart: "Update & Restart",
     #[cfg(not(feature = "msstore"))]
@@ -237,15 +235,14 @@ const EN_TEXT: UiText = UiText {
     checking_button: "Checking...",
 
     feedback_title: "Feedback",
-    feedback_caption: "Tell us about a problem or an idea.",
-    feedback_privacy: "The app sends your message, contact, app version, operating system, processor type, and language. The app sends this data only when you press Send Feedback.",
+    feedback_caption: "The app adds its version, OS, processor type, and language. It sends only when you press Send Feedback.",
     feedback_message_placeholder: "Write your message (maximum 2000 characters)",
     feedback_contact_placeholder: "Email or other contact (optional, maximum 200 characters)",
     feedback_send: "Send Feedback",
     feedback_sending: "Sending...",
 
     support_title: "Support Safe Your Eyes",
-    support_caption: "Built in Rust with Native Shell (nsh) and the Cozy Design System for minimal footprint.",
+    support_caption: "Built in Rust with Native Shell (nsh) and the Cozy Design System.",
     support_button: "Buy Me a Coffee",
     support_qr_caption: "Scan to Buy Me a Coffee",
 
@@ -357,12 +354,10 @@ const VI_TEXT: UiText = UiText {
     remove_button: "Xóa",
 
     updates_title: "Cập nhật",
-    #[cfg(not(feature = "msstore"))]
-    updates_caption: "Kiểm tra bản phát hành mới trên GitHub Releases và xác minh SHA-256 trước khi cài đặt.",
     #[cfg(feature = "msstore")]
     updates_caption: "Bản cập nhật do Microsoft Store quản lý.",
     #[cfg(not(feature = "msstore"))]
-    check_updates_auto: "Tự động kiểm tra cập nhật",
+    check_updates_auto: "Tự động kiểm tra",
     #[cfg(not(feature = "msstore"))]
     update_and_restart: "Cập nhật & Khởi động lại",
     #[cfg(not(feature = "msstore"))]
@@ -377,15 +372,14 @@ const VI_TEXT: UiText = UiText {
     checking_button: "Đang kiểm tra...",
 
     feedback_title: "Góp ý",
-    feedback_caption: "Hãy cho chúng tôi biết lỗi bạn gặp hoặc ý tưởng của bạn.",
-    feedback_privacy: "App gửi nội dung góp ý, thông tin liên hệ, phiên bản app, hệ điều hành, loại bộ xử lý và ngôn ngữ. App chỉ gửi khi bạn bấm Gửi góp ý.",
+    feedback_caption: "Gửi kèm phiên bản app, hệ điều hành, loại CPU và ngôn ngữ. App chỉ gửi khi bạn bấm Gửi góp ý.",
     feedback_message_placeholder: "Viết góp ý của bạn (tối đa 2000 ký tự)",
     feedback_contact_placeholder: "Email hoặc liên hệ khác (không bắt buộc, tối đa 200 ký tự)",
     feedback_send: "Gửi góp ý",
     feedback_sending: "Đang gửi...",
 
     support_title: "Ủng hộ Safe Your Eyes",
-    support_caption: "Xây dựng bằng Rust với Native Shell (nsh) và Cozy Design System để tối ưu gọn nhẹ.",
+    support_caption: "Xây dựng bằng Rust với Native Shell (nsh) và Cozy Design System.",
     support_button: "Buy Me a Coffee",
     support_qr_caption: "Quét mã Buy Me a Coffee",
 
@@ -522,36 +516,12 @@ pub(crate) fn format_overlay_unlock_hint(secs: u64, locale: Locale) -> String {
     }
 }
 
-#[must_use]
-pub(crate) fn format_version_summary(
-    current_version: &str,
-    latest_version: Option<&str>,
-    locale: Locale,
-) -> String {
-    match (locale, latest_version) {
-        (Locale::En, Some(latest)) => format!("Current: v{current_version}  ->  Latest: v{latest}"),
-        (Locale::En, None) => format!("Current version: v{current_version}"),
-        (Locale::Vi, Some(latest)) => {
-            format!("Hiện tại: v{current_version}  ->  Mới nhất: v{latest}")
-        }
-        (Locale::Vi, None) => format!("Phiên bản hiện tại: v{current_version}"),
-    }
-}
-
 #[cfg(not(feature = "msstore"))]
 #[must_use]
 pub(crate) fn format_homebrew_upgrade_hint(locale: Locale) -> String {
     match locale {
         Locale::En => format!("Homebrew upgrade: {HOMEBREW_UPGRADE_COMMAND}"),
         Locale::Vi => format!("Cập nhật qua Homebrew: {HOMEBREW_UPGRADE_COMMAND}"),
-    }
-}
-
-#[must_use]
-pub(crate) fn format_support_link_caption(url: &str, locale: Locale) -> String {
-    match locale {
-        Locale::En => format!("Support link: {url}"),
-        Locale::Vi => format!("Liên kết ủng hộ: {url}"),
     }
 }
 

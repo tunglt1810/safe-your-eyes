@@ -61,4 +61,29 @@ export default {
       .run();
     return reply(201);
   },
+
+  async scheduled(_event, env) {
+    await env.DB.prepare(
+      "DELETE FROM feedback WHERE created_at < strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-12 months')",
+    ).run();
+
+    const { count, lastId } = await env.DB.prepare(
+      "SELECT COUNT(*) AS count, MAX(id) AS lastId FROM feedback WHERE notified = 0",
+    ).first();
+    if (count === 0) return;
+
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        from: "Safe Your Eyes <onboarding@resend.dev>",
+        to: env.NOTIFY_EMAIL,
+        subject: `Safe Your Eyes: new feedback (${count})`,
+        text: `Number of new feedback messages: ${count}`,
+      }),
+    });
+    if (!response.ok) throw new Error(`Resend returned HTTP status ${response.status}.`);
+
+    await env.DB.prepare("UPDATE feedback SET notified = 1 WHERE notified = 0 AND id <= ?").bind(lastId).run();
+  },
 };

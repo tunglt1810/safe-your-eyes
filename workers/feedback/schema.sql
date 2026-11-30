@@ -6,5 +6,6 @@ CREATE TABLE IF NOT EXISTS feedback (
   app_version TEXT NOT NULL,
   os TEXT NOT NULL,
   arch TEXT NOT NULL,
-  locale TEXT NOT NULL
+  locale TEXT NOT NULL,
+  notified INTEGER NOT NULL DEFAULT 0
 );

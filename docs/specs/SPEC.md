@@ -311,7 +311,7 @@ Status banners and destructive buttons pair `warning-muted` / `error-muted` fill
 - Every valid change in the Settings window saves `config.toml` immediately. Invalid input shows a validation banner and keeps the last valid `config.toml` on disk. While the Settings window is open, the daemon checks the `config.toml` modification time every second and applies a changed configuration.
 - The `Reset to defaults` button is disabled while the configuration matches `Config::reset_to_default()` and activates with the accent style when any setting differs from default. Pressing `Reset to defaults` restores defaults and saves immediately.
 - The Floating Sage Sidebar shows the installed version (`v<version>`) at the bottom. When a newer stable release is available, the sidebar shows a clickable pill badge with a download icon and `v<latest>`. Clicking the badge opens `About & Support` and starts the platform update action (self-update on writable Linux and Windows installations, or opening the download page on macOS and read-only installations).
-- The About & Support tab shows the **Updates** section above the **Buy Me a Coffee** link and QR code for `https://buymeacoffee.com/bbeeezzzzz`. The **Updates** section provides the `Check for updates automatically` switch (`Config.check_for_updates`), `Check for Updates`, and either `Update & Restart` or a link to `https://tunglt1810.github.io/safe-your-eyes/`.
+- The About & Support tab shows the **Updates** section above the **Buy Me a Coffee** link and QR code for `https://buymeacoffee.com/bbeeezzzzz`. The **Updates** section provides the `Check automatically` switch (`Config.check_for_updates`), `Check for Updates`, and either `Update & Restart` or a link to `https://tunglt1810.github.io/safe-your-eyes/`.
 - Headless UI tests validate both screens in CI using `nsh_testing::Headless`.
 
 ### 10.3 Update Detection and Hybrid Updates
@@ -321,7 +321,7 @@ Status banners and destructive buttons pair `warning-muted` / `error-muted` fill
 3. When a newer stable release exists, `TrayHandle` inserts an `Update available (v<latest>)` item into the tray menu. The daemon polls `update.toml` every 500ms so a manual check in the Settings window updates the tray menu while the Settings window stays open. The item stays disabled while the menu is locked or while an update runs.
 4. On Windows and Linux with a writable executable directory, triggering an update downloads the platform binary and `SHA256SUMS.txt` and verifies the SHA-256 checksum. After verification, the app replaces the executable atomically and restarts the daemon after it releases the IPC socket. On Windows, the app keeps the previous executable as a `.old` backup. The new daemon starts before the previous process stops, so the new daemon cannot delete the backup at that start. The app deletes the backup at the subsequent start.
 5. On macOS, on read-only installations, or after a self-update error, the app opens the public GitHub Pages download URL (`https://tunglt1810.github.io/safe-your-eyes/`). When Homebrew Cask is detected on macOS, the app also shows the `brew upgrade --cask safe-your-eyes` command.
-6. Building with the `msstore` Cargo feature (`--features msstore`) disables all in-app update behavior for Microsoft Store MSIX packages: the daemon does not run background update checks or binary replacement, `TrayHandle` omits the update menu item, the sidebar omits the update badge, and the `About & Support` tab shows `"Updates are managed by Microsoft Store."` with the installed version while keeping the `Support Safe Your Eyes` section.
+6. Building with the `msstore` Cargo feature (`--features msstore`) disables all in-app update behavior for Microsoft Store MSIX packages: the daemon does not run background update checks or binary replacement, `TrayHandle` omits the update menu item, the sidebar omits the update badge, and the `About & Support` tab shows `"Updates are managed by Microsoft Store."` while keeping the `Support Safe Your Eyes` section.
 
 ### 10.4 Feedback
 
@@ -333,6 +333,8 @@ Status banners and destructive buttons pair `warning-muted` / `error-muted` fill
 6. After a successful request, the app clears the message field. After a failed request, the app keeps the input and shows an error banner.
 7. The Worker in `workers/feedback` validates each request and writes the fields to a Cloudflare D1 database.
 8. The Worker limits each IP address to 3 requests in 60 seconds. Cloudflare applies the limit separately in each location. The Worker does not save the IP address.
+9. Each day, the Worker deletes feedback that is older than 12 months.
+10. Each day, if there is new feedback, the Worker sends one email to the maintainer through Resend. The email contains only the number of new messages. If the email request fails, the Worker tries again the next day.
 
 ## 11. CLI Contract (`safe-your-eyes`)
 

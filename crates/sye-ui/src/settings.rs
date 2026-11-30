@@ -19,8 +19,8 @@ use sye_core::{
 use crate::UiError;
 use crate::i18n::{
     FeedbackStatus, format_config_error, format_exercise_index_oob, format_kpi_cadence,
-    format_kpi_max_skips, format_support_link_caption, format_version_summary, format_waiting_a11y,
-    format_window_index_oob, format_window_pattern_empty, ui_text,
+    format_kpi_max_skips, format_waiting_a11y, format_window_index_oob,
+    format_window_pattern_empty, ui_text,
 };
 #[cfg(not(feature = "msstore"))]
 use crate::i18n::{UpdateStatusMessage, format_homebrew_upgrade_hint};
@@ -28,9 +28,10 @@ use crate::overlay::format_mm_ss;
 #[cfg(not(feature = "msstore"))]
 use crate::theme::DOWNLOAD_PAGE_URL;
 use crate::theme::{
-    SUPPORT_URL, appearance_for_theme_mode, colors, motion, next_theme_mode, radii,
-    theme_mode_for_appearance,
+    appearance_for_theme_mode, colors, motion, next_theme_mode, radii, theme_mode_for_appearance,
 };
+#[cfg(not(feature = "msstore"))]
+use crate::ui::section_title;
 use crate::ui::{
     CountdownPillState, CountdownTone, KpiTone, app_icon, countdown_status_pill, cozy_input,
     cozy_input_with_disabled, cozy_switch, cozy_switch_with_disabled, cozy_text_area,
@@ -1636,37 +1637,32 @@ fn feedback_section(
         .child(stagger_item(
             start_index + 2,
             animate,
-            cozy_input_with_disabled(
-                move || {
-                    ui_text(active_locale.get())
-                        .feedback_contact_placeholder
-                        .to_owned()
-                },
-                move || state.contact.get(),
-                move || state.is_sending(),
-                move |raw| state.contact.set(raw.to_owned()),
-            ),
+            view()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(view().flex_1().child(cozy_input_with_disabled(
+                    move || {
+                        ui_text(active_locale.get())
+                            .feedback_contact_placeholder
+                            .to_owned()
+                    },
+                    move || state.contact.get(),
+                    move || state.is_sending(),
+                    move |raw| state.contact.set(raw.to_owned()),
+                )))
+                .child(primary_button_with_disabled(
+                    move || ui_text(active_locale.get()).feedback_send,
+                    move || !state.can_send(),
+                    move || {
+                        if let Some(callback) = on_send_feedback.clone() {
+                            start_send_feedback(state, callback, active_locale.get_untracked());
+                        }
+                    },
+                )),
         ))
-        .child(
-            text(move || ui_text(active_locale.get()).feedback_privacy)
-                .text_xs()
-                .text_color(colors::TEXT_SECONDARY),
-        )
         .child(status_banner_for(false))
         .child(status_banner_for(true))
-        .child(stagger_item(
-            start_index + 3,
-            animate,
-            view().flex_row().child(primary_button_with_disabled(
-                move || ui_text(active_locale.get()).feedback_send,
-                move || !state.can_send(),
-                move || {
-                    if let Some(callback) = on_send_feedback.clone() {
-                        start_send_feedback(state, callback, active_locale.get_untracked());
-                    }
-                },
-            )),
-        ))
 }
 
 fn support_section(
@@ -1694,20 +1690,13 @@ fn support_section(
                 .child(stagger_item(
                     start_index + 1,
                     animate,
-                    text(move || format_support_link_caption(SUPPORT_URL, active_locale.get()))
-                        .text_xs()
-                        .text_color(colors::TEXT_SECONDARY),
-                ))
-                .child(stagger_item(
-                    start_index + 2,
-                    animate,
                     view().flex_row().child(support_link(move || {
                         ui_text(active_locale.get()).support_button
                     })),
                 )),
         )
         .child(stagger_item(
-            start_index + 3,
+            start_index + 2,
             animate,
             support_qr_card(move || ui_text(active_locale.get()).support_qr_caption),
         ))
@@ -1721,39 +1710,25 @@ fn about_section(
     animate: bool,
 ) -> impl IntoElement {
     view()
-        .gap_5()
-        .child(
-            view()
-                .gap_3()
-                .child(stagger_item(
-                    0,
-                    animate,
-                    section_header(
-                        move || ui_text(active_locale.get()).updates_title,
-                        move || ui_text(active_locale.get()).updates_caption,
-                    ),
-                ))
-                .child(stagger_item(
-                    1,
-                    animate,
-                    text(move || {
-                        format_version_summary(env!("CARGO_PKG_VERSION"), None, active_locale.get())
-                    })
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors::TEXT_PRIMARY),
-                )),
-        )
-        .child(stagger_item(2, animate, section_divider()))
+        .gap_4()
+        .child(stagger_item(
+            0,
+            animate,
+            section_header(
+                move || ui_text(active_locale.get()).updates_title,
+                move || ui_text(active_locale.get()).updates_caption,
+            ),
+        ))
+        .child(stagger_item(1, animate, section_divider()))
         .child(feedback_section(
             active_locale,
             feedback_ui,
             on_send_feedback,
             animate,
-            3,
+            2,
         ))
-        .child(stagger_item(7, animate, section_divider()))
-        .child(support_section(active_locale, animate, 8))
+        .child(stagger_item(5, animate, section_divider()))
+        .child(support_section(active_locale, animate, 6))
 }
 
 #[cfg(not(feature = "msstore"))]
@@ -1780,99 +1755,28 @@ fn about_section(
     let apply_cb = on_apply_update;
 
     view()
-        .gap_5()
+        .gap_4()
         .child(
             view()
                 .gap_3()
                 .child(stagger_item(
                     0,
                     animate,
-                    section_header(
-                        move || ui_text(active_locale.get()).updates_title,
-                        move || ui_text(active_locale.get()).updates_caption,
-                    ),
-                ))
-                .child(stagger_item(
-                    1,
-                    animate,
-                    text(move || {
-                        let latest = update_ui.available.get().map(|info| info.latest_version);
-                        format_version_summary(
-                            env!("CARGO_PKG_VERSION"),
-                            latest.as_deref(),
-                            active_locale.get(),
-                        )
-                    })
-                    .text_sm()
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(colors::TEXT_PRIMARY),
-                ))
-                .child(update_status_banner(false, update_ui, active_locale))
-                .child(update_status_banner(true, update_ui, active_locale))
-                .child(when(
-                    move || is_homebrew && update_ui.available.get().is_some(),
-                    move || {
-                        text(move || format_homebrew_upgrade_hint(active_locale.get()))
-                            .text_xs()
-                            .text_color(colors::TEXT_SECONDARY)
-                    },
-                ))
-                .child(stagger_item(
-                    2,
-                    animate,
-                    cozy_switch(
-                        move || ui_text(active_locale.get()).check_updates_auto,
-                        move || vm.with(|m| m.config.check_for_updates),
-                        move |v| {
-                            update_and_autosave(vm, &outcome_sink, |m| {
-                                m.config.check_for_updates = v;
-                            });
-                        },
-                    ),
-                ))
-                .child(stagger_item(
-                    3,
-                    animate,
                     view()
                         .flex_row()
                         .items_center()
-                        .gap_2()
-                        .child(when(
-                            move || can_self_update && update_ui.available.get().is_some(),
-                            move || {
-                                let apply = apply_cb.clone();
-                                primary_button_with_disabled(
-                                    move || {
-                                        let copy = ui_text(active_locale.get());
-                                        if update_ui.applying.get() {
-                                            copy.updating_button
-                                        } else {
-                                            copy.update_and_restart
-                                        }
-                                    },
-                                    || false,
-                                    move || {
-                                        let _ =
-                                            start_apply_update(update_ui, &apply, quit_on_restart);
-                                    },
-                                )
-                            },
-                        ))
-                        .child(when(
-                            move || update_ui.available.get().is_some(),
-                            move || {
-                                external_link_button(
-                                    move || {
-                                        let copy = ui_text(active_locale.get());
-                                        if can_self_update {
-                                            copy.download_page
-                                        } else {
-                                            copy.download_update
-                                        }
-                                    },
-                                    DOWNLOAD_PAGE_URL,
-                                    !can_self_update,
-                                )
+                        .justify_between()
+                        .gap_3()
+                        .child(view().flex_1().child(section_title(move || {
+                            ui_text(active_locale.get()).updates_title
+                        })))
+                        .child(cozy_switch(
+                            move || ui_text(active_locale.get()).check_updates_auto,
+                            move || vm.with(|m| m.config.check_for_updates),
+                            move |v| {
+                                update_and_autosave(vm, &outcome_sink, |m| {
+                                    m.config.check_for_updates = v;
+                                });
                             },
                         ))
                         .child(secondary_button(
@@ -1904,18 +1808,74 @@ fn about_section(
                                 );
                             },
                         )),
+                ))
+                .child(update_status_banner(false, update_ui, active_locale))
+                .child(update_status_banner(true, update_ui, active_locale))
+                .child(when(
+                    move || is_homebrew && update_ui.available.get().is_some(),
+                    move || {
+                        text(move || format_homebrew_upgrade_hint(active_locale.get()))
+                            .text_xs()
+                            .text_color(colors::TEXT_SECONDARY)
+                    },
+                ))
+                .child(when(
+                    move || update_ui.available.get().is_some(),
+                    move || {
+                        let apply = apply_cb.clone();
+                        view()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(when(
+                                move || can_self_update,
+                                move || {
+                                    let apply = apply.clone();
+                                    primary_button_with_disabled(
+                                        move || {
+                                            let copy = ui_text(active_locale.get());
+                                            if update_ui.applying.get() {
+                                                copy.updating_button
+                                            } else {
+                                                copy.update_and_restart
+                                            }
+                                        },
+                                        || false,
+                                        move || {
+                                            let _ = start_apply_update(
+                                                update_ui,
+                                                &apply,
+                                                quit_on_restart,
+                                            );
+                                        },
+                                    )
+                                },
+                            ))
+                            .child(external_link_button(
+                                move || {
+                                    let copy = ui_text(active_locale.get());
+                                    if can_self_update {
+                                        copy.download_page
+                                    } else {
+                                        copy.download_update
+                                    }
+                                },
+                                DOWNLOAD_PAGE_URL,
+                                !can_self_update,
+                            ))
+                    },
                 )),
         )
-        .child(stagger_item(4, animate, section_divider()))
+        .child(stagger_item(1, animate, section_divider()))
         .child(feedback_section(
             active_locale,
             feedback_ui,
             on_send_feedback,
             animate,
-            5,
+            2,
         ))
-        .child(stagger_item(9, animate, section_divider()))
-        .child(support_section(active_locale, animate, 10))
+        .child(stagger_item(5, animate, section_divider()))
+        .child(support_section(active_locale, animate, 6))
 }
 
 #[cfg(not(feature = "msstore"))]
@@ -3243,8 +3203,7 @@ mod tests {
         app.wait_for("Buy Me a Coffee")?;
         assert!(!app.shows("Cozy Appearance"));
         assert!(app.shows("Theme: System"));
-        assert!(app.shows("Support link: https://buymeacoffee.com/bbeeezzzzz"));
-        assert!(app.shows("Scan to Buy Me a Coffee"));
+        assert!(app.screen().matches("label:Scan to Buy Me a Coffee")?);
         Ok(())
     }
 
@@ -4038,7 +3997,7 @@ mod tests {
         assert!(app.shows("Update & Restart"));
         assert!(app.shows("Download Page"));
         assert!(app.shows("Check for Updates"));
-        assert!(app.shows("Check for updates automatically"));
+        assert!(app.shows("Check automatically"));
 
         app.press("Check for Updates")?;
         app.wait_for("v9.9.10")?;
@@ -4056,7 +4015,7 @@ mod tests {
             vec!["9.9.10".to_owned()]
         );
 
-        app.press("Check for updates automatically")?;
+        app.press("Check automatically")?;
         drop(app);
 
         let reloaded = Config::load_from_path(&config_path)?;
@@ -4190,12 +4149,12 @@ mod tests {
         app.press("About & Support")?;
         app.wait_for("Updates are managed by Microsoft Store.")?;
         assert!(app.shows("Updates"));
-        assert!(app.shows(concat!("Current version: v", env!("CARGO_PKG_VERSION"))));
+        assert!(!app.shows(concat!("Current version: v", env!("CARGO_PKG_VERSION"))));
         assert!(app.shows("Buy Me a Coffee"));
-        assert!(app.shows("Scan to Buy Me a Coffee"));
+        assert!(app.screen().matches("label:Scan to Buy Me a Coffee")?);
         assert!(app.shows("Send Feedback"));
         assert!(!app.shows("Check for Updates"));
-        assert!(!app.shows("Check for updates automatically"));
+        assert!(!app.shows("Check automatically"));
         assert!(!app.shows("Update & Restart"));
         assert!(!app.shows("Download Page"));
         assert!(!app.shows("Download Update"));

@@ -227,12 +227,19 @@ fn read_bounded_line(
     if kernel_timeout {
         return read_bounded_line_blocking(stream);
     }
-    if stream.set_nonblocking(true).is_err() {
-        return read_bounded_line_blocking(stream);
+    #[cfg(windows)]
+    {
+        read_bounded_line_windows_polling(stream, timeout)
     }
-    let result = read_bounded_line_polling(stream, timeout);
-    let _ = stream.set_nonblocking(false);
-    result
+    #[cfg(not(windows))]
+    {
+        if stream.set_nonblocking(true).is_err() {
+            return read_bounded_line_blocking(stream);
+        }
+        let result = read_bounded_line_polling(stream, timeout);
+        let _ = stream.set_nonblocking(false);
+        result
+    }
 }
 
 fn read_bounded_line_blocking(stream: &mut Stream) -> io::Result<BoundedLine> {
@@ -245,6 +252,16 @@ fn read_bounded_line_blocking(stream: &mut Stream) -> io::Result<BoundedLine> {
     Ok(finish_bounded_line(buf))
 }
 
+fn append_bounded_chunk(buf: &mut Vec<u8>, chunk: &[u8]) -> bool {
+    if let Some(nl) = chunk.iter().position(|&b| b == b'\n') {
+        buf.extend_from_slice(&chunk[..=nl]);
+        return true;
+    }
+    buf.extend_from_slice(chunk);
+    buf.len() > MAX_IPC_LINE_BYTES
+}
+
+#[cfg(not(windows))]
 fn read_bounded_line_polling(stream: &mut Stream, timeout: Duration) -> io::Result<BoundedLine> {
     let deadline = Instant::now() + timeout;
     let mut buf = Vec::with_capacity(256);
@@ -253,12 +270,7 @@ fn read_bounded_line_polling(stream: &mut Stream, timeout: Duration) -> io::Resu
         match stream.read(&mut chunk) {
             Ok(0) => break,
             Ok(n) => {
-                if let Some(nl) = chunk[..n].iter().position(|&b| b == b'\n') {
-                    buf.extend_from_slice(&chunk[..=nl]);
-                    break;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-                if buf.len() > MAX_IPC_LINE_BYTES {
+                if append_bounded_chunk(&mut buf, &chunk[..n]) {
                     break;
                 }
             }
@@ -272,6 +284,71 @@ fn read_bounded_line_polling(stream: &mut Stream, timeout: Duration) -> io::Resu
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(finish_bounded_line(buf))
+}
+
+#[cfg(windows)]
+fn read_bounded_line_windows_polling(
+    stream: &mut Stream,
+    timeout: Duration,
+) -> io::Result<BoundedLine> {
+    use std::os::windows::io::{AsHandle as _, AsRawHandle as _};
+    use windows_sys::Win32::Foundation::{ERROR_BROKEN_PIPE, ERROR_PIPE_NOT_CONNECTED};
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+    let deadline = Instant::now() + timeout;
+    let mut buf = Vec::with_capacity(256);
+    let mut chunk = [0_u8; 256];
+    loop {
+        let Stream::NamedPipe(pipe) = &*stream;
+        let handle = pipe.inner().as_handle().as_raw_handle();
+        let mut avail: u32 = 0;
+        // SAFETY: `handle` is an open named pipe handle owned by `stream`; `avail` is initialized on stack.
+        #[expect(unsafe_code, reason = "Win32 PeekNamedPipe FFI")]
+        let ok = unsafe {
+            PeekNamedPipe(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut avail,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            let err = io::Error::last_os_error();
+            if matches!(
+                err.raw_os_error().and_then(|code| u32::try_from(code).ok()),
+                Some(ERROR_BROKEN_PIPE | ERROR_PIPE_NOT_CONNECTED)
+            ) {
+                break;
+            }
+            return Err(err);
+        }
+        if avail == 0 {
+            if Instant::now() >= deadline {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "IPC read timed out",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            continue;
+        }
+        let to_read = usize::try_from(avail)
+            .unwrap_or(usize::MAX)
+            .min(chunk.len());
+        match stream.read(&mut chunk[..to_read]) {
+            Ok(0) => break,
+            Ok(n) => {
+                if append_bounded_chunk(&mut buf, &chunk[..n]) {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
             Err(err) => return Err(err),
         }
     }

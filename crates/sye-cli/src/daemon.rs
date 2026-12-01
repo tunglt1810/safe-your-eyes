@@ -632,10 +632,6 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
     if !headless {
         sye_platform::detach_console();
     }
-    if let Err(err) = server.set_accept_nonblocking() {
-        eprintln!("Failed to configure non-blocking IPC listener: {err}");
-        return ExitCode::FAILURE;
-    }
 
     if let Err(err) = Config::migrate_file(&paths.config_file) {
         eprintln!("Warning: failed to migrate config: {err}");
@@ -771,7 +767,7 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
     let ipc_worker = match IpcWorker::spawn(server) {
         Ok(worker) => worker,
         Err(err) => {
-            eprintln!("Failed to spawn IPC worker thread: {err}");
+            eprintln!("Failed to start IPC worker: {err}");
             return ExitCode::FAILURE;
         }
     };
@@ -948,6 +944,9 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
 
         if let Some(ref event_loop) = app_loop {
             event_loop.pump_events(POLL_INTERVAL, || {
+                if let Some(ref worker) = ipc_worker {
+                    worker.request_stop();
+                }
                 let actions = scheduler.handle_event(SchedulerEvent::Quit);
                 host.execute(actions);
                 host.close_overlay();
@@ -962,6 +961,9 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
         }
     }
 
+    if let Some(ref worker) = ipc_worker {
+        worker.request_stop();
+    }
     host.close_overlay();
     host.close_settings();
     drop(host);
@@ -995,17 +997,21 @@ struct PendingIpcRequest {
 struct IpcWorker {
     rx: Option<mpsc::Receiver<PendingIpcRequest>>,
     stop: Arc<AtomicBool>,
-    handle: Option<std::thread::JoinHandle<()>>,
+    // Keep the IpcServer owned by the JoinHandle until drop() so the single-instance lock stays
+    // held across host teardown.
+    handle: Option<std::thread::JoinHandle<IpcServer>>,
 }
 
 impl IpcWorker {
-    fn spawn(server: IpcServer) -> Result<Self, std::io::Error> {
+    fn spawn(server: IpcServer) -> Result<Self, IpcError> {
+        server.set_accept_nonblocking()?;
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         let handle = std::thread::Builder::new()
             .name("sye-ipc".to_owned())
-            .spawn(move || run_ipc_worker(server, &tx, &stop_flag))?;
+            .spawn(move || run_ipc_worker(server, &tx, &stop_flag))
+            .map_err(|err| IpcError::Io(err.to_string()))?;
         Ok(Self {
             rx: Some(rx),
             stop,
@@ -1037,7 +1043,11 @@ impl Drop for IpcWorker {
     }
 }
 
-fn run_ipc_worker(server: IpcServer, tx: &mpsc::Sender<PendingIpcRequest>, stop: &AtomicBool) {
+fn run_ipc_worker(
+    server: IpcServer,
+    tx: &mpsc::Sender<PendingIpcRequest>,
+    stop: &AtomicBool,
+) -> IpcServer {
     while !stop.load(Ordering::Acquire) {
         let accepted = server.accept_once(DEFAULT_IPC_TIMEOUT, |command| {
             let (reply_tx, reply_rx) = mpsc::sync_channel(1);
@@ -1070,7 +1080,7 @@ fn run_ipc_worker(server: IpcServer, tx: &mpsc::Sender<PendingIpcRequest>, stop:
             }
         }
     }
-    drop(server);
+    server
 }
 
 fn drain_ipc_requests(
@@ -1693,33 +1703,62 @@ mod tests {
         );
     }
 
-    fn worker_test_dir(tag: &str) -> std::io::Result<std::path::PathBuf> {
-        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join(".tmp")
-            .join(format!("sye-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
-        let canonical = dir.canonicalize().unwrap_or(dir);
-        if canonical.join("s.sock").as_os_str().len() >= 100
-            && std::path::Path::new("../../.tmp").is_dir()
-        {
-            return Ok(std::path::PathBuf::from(format!(
-                "../../.tmp/sye-{tag}-{}",
-                std::process::id()
-            )));
+    struct WorkerTestDir(std::path::PathBuf);
+
+    impl WorkerTestDir {
+        fn new(tag: &str) -> std::io::Result<Self> {
+            let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let repo_root = manifest_dir
+                .parent()
+                .and_then(Path::parent)
+                .unwrap_or(manifest_dir);
+            let dir = repo_root
+                .join(".tmp")
+                .join(format!("sye-{tag}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir)?;
+            Ok(Self(dir))
         }
-        Ok(canonical)
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for WorkerTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[cfg(unix)]
+    fn short_unix_socket_path(sock: &Path) -> std::path::PathBuf {
+        if sock.as_os_str().len() < 100 {
+            return sock.to_path_buf();
+        }
+        if let Ok(cwd) = std::env::current_dir()
+            && let Ok(rel) = sock.strip_prefix(&cwd)
+            && !rel.as_os_str().is_empty()
+        {
+            return rel.to_path_buf();
+        }
+        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        if let Some(repo_root) = manifest_dir.parent().and_then(Path::parent)
+            && let Ok(rel_to_root) = sock.strip_prefix(repo_root)
+            && !rel_to_root.as_os_str().is_empty()
+            && std::env::current_dir().is_ok_and(|cwd| cwd == manifest_dir)
+        {
+            return Path::new("..").join("..").join(rel_to_root);
+        }
+        sock.to_path_buf()
     }
 
     #[test]
     fn ipc_worker_forwards_commands_and_releases_socket_on_drop()
     -> Result<(), Box<dyn std::error::Error>> {
-        let dir = worker_test_dir("iw1")?;
-        let sock = dir.join("s.sock");
+        let dir = WorkerTestDir::new("iw1")?;
+        let sock = dir.path().join("s.sock");
         let server = IpcServer::bind(&sock)?;
-        server.set_accept_nonblocking()?;
         let worker = IpcWorker::spawn(server)?;
 
         let client_sock = sock.clone();
@@ -1765,23 +1804,30 @@ mod tests {
         }
 
         let stop_deadline = Instant::now() + Duration::from_secs(1);
-        let mut stopped = false;
-        while Instant::now() < stop_deadline {
-            if matches!(
-                IpcClient::send_command(&sock, &IpcCommand::Status),
-                Err(IpcError::NotRunning)
-            ) {
-                stopped = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        while !worker
+            .handle
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+            && Instant::now() < stop_deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(stopped, "worker did not stop accepting after request_stop");
+        assert!(
+            worker
+                .handle
+                .as_ref()
+                .is_some_and(std::thread::JoinHandle::is_finished),
+            "worker thread did not exit loop after request_stop"
+        );
+        assert_eq!(
+            IpcServer::bind(&sock).err(),
+            Some(IpcError::AlreadyRunning),
+            "single-instance lock must remain held until IpcWorker drops"
+        );
 
         drop(worker);
         let rebound = IpcServer::bind(&sock)?;
         drop(rebound);
-        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 
@@ -1791,14 +1837,14 @@ mod tests {
         use std::io::{BufRead as _, BufReader, Write as _};
         use std::os::unix::net::UnixStream;
 
-        let dir = worker_test_dir("iw2")?;
-        let sock = dir.join("s.sock");
+        let dir = WorkerTestDir::new("iw2")?;
+        let sock = dir.path().join("s.sock");
         let server = IpcServer::bind(&sock)?;
-        server.set_accept_nonblocking()?;
         let worker = IpcWorker::spawn(server)?;
+        let connect_sock = short_unix_socket_path(&sock);
 
         let client_thread = std::thread::spawn(move || -> std::io::Result<String> {
-            let mut stream = UnixStream::connect(&sock)?;
+            let mut stream = UnixStream::connect(&connect_sock)?;
             std::thread::sleep(Duration::from_millis(50));
             stream.write_all(b"{\"cmd\":\"status\"}\n")?;
             stream.flush()?;
@@ -1837,7 +1883,6 @@ mod tests {
         );
 
         drop(worker);
-        let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
 }

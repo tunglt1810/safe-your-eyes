@@ -116,6 +116,21 @@ pub fn wait_until<T>(
     }
 }
 
+// Parallel tests share `run_dir`, and a finishing test removes it once it is empty,
+// so a parent can vanish while another test creates its own directory.
+fn create_dir_all_retry(dir: &Path) {
+    let mut last_err = None;
+    for _ in 0..5 {
+        match fs::create_dir_all(dir) {
+            Ok(()) => return,
+            Err(err) => last_err = Some(err),
+        }
+    }
+    if let Some(err) = last_err {
+        panic!("failed to create {}: {err}", dir.display());
+    }
+}
+
 fn check_uds_path_len(candidate: &Path) {
     let encoded_len = candidate.as_os_str().as_encoded_bytes().len();
     assert!(
@@ -260,7 +275,7 @@ impl DaemonInner {
             return status.code().unwrap_or(-1);
         }
 
-        let _ = run_cli_raw(
+        let _ = try_run_cli_raw(
             &self.binary,
             self.env_vars.as_deref(),
             &["--quit"],
@@ -411,8 +426,7 @@ impl SyeTestEnv {
             &xdg_cache,
             &xdg_runtime,
         ] {
-            fs::create_dir_all(dir)
-                .unwrap_or_else(|err| panic!("failed to create {}: {err}", dir.display()));
+            create_dir_all_retry(dir);
         }
         #[cfg(unix)]
         {
@@ -695,8 +709,7 @@ impl SyeTestEnv {
         }
     }
 
-    #[must_use]
-    pub fn status_json(&self, socket: Option<&Path>) -> serde_json::Value {
+    fn try_status_json(&self, socket: Option<&Path>) -> Result<serde_json::Value, String> {
         let sock = socket.unwrap_or(&self.default_socket);
         let res = self.run_cli_timeout(
             &["--status", "--json"],
@@ -704,23 +717,23 @@ impl SyeTestEnv {
             None,
             Duration::from_secs(3),
         );
-        assert_eq!(
-            res.exit_code(),
-            0,
-            "--status --json failed (rc={:?}): stdout={:?}, stderr={:?}\n{}",
-            res.code,
-            res.stdout,
-            res.stderr,
-            self.format_diagnostics()
-        );
-        let data: serde_json::Value = serde_json::from_str(&res.stdout).unwrap_or_else(|err| {
+        if res.code != Some(0) {
+            return Err(format!("rc={:?}; stderr={:?}", res.code, res.stderr.trim()));
+        }
+        serde_json::from_str::<serde_json::Value>(&res.stdout)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .ok_or_else(|| format!("Expected JSON object, got {:?}", res.stdout))
+    }
+
+    #[must_use]
+    pub fn status_json(&self, socket: Option<&Path>) -> serde_json::Value {
+        self.try_status_json(socket).unwrap_or_else(|err| {
             panic!(
-                "Invalid JSON from --status --json: {err}; stdout={:?}",
-                res.stdout
+                "--status --json failed: {err}\n{}",
+                self.format_diagnostics()
             )
-        });
-        assert!(data.is_object(), "Expected JSON object, got {data}");
-        data
+        })
     }
 
     pub fn assert_status_schema(
@@ -787,8 +800,10 @@ impl SyeTestEnv {
         let normalized_targets: BTreeSet<String> =
             targets.iter().map(|s| normalize_state(s)).collect();
         let desc = format!("state in {normalized_targets:?}");
+        // The daemon may drop one IPC connection while it changes state, so a failed
+        // poll is retried until the deadline instead of failing the test.
         wait_until(timeout, interval, &desc, || {
-            let st = self.status_json(socket);
+            let st = self.try_status_json(socket)?;
             let norm = st["state"]
                 .as_str()
                 .map(normalize_state)
@@ -895,6 +910,24 @@ fn run_cli_raw(
     config: Option<&Path>,
     timeout: Duration,
 ) -> CommandResult {
+    try_run_cli_raw(binary, env_vars, args, socket, config, timeout).unwrap_or_else(|rendered| {
+        panic!(
+            "CLI command timed out after {:.1}s: {rendered:?}",
+            timeout.as_secs_f64()
+        )
+    })
+}
+
+// Teardown runs inside `Drop`, where a panic during unwinding aborts the test binary,
+// so the timeout is returned instead of panicking.
+fn try_run_cli_raw(
+    binary: &Path,
+    env_vars: Option<&[(String, String)]>,
+    args: &[&str],
+    socket: Option<&Path>,
+    config: Option<&Path>,
+    timeout: Duration,
+) -> Result<CommandResult, Vec<String>> {
     let mut cmd = Command::new(binary);
     let mut rendered_args = vec![binary.to_string_lossy().into_owned()];
     if let Some(cfg) = config {
@@ -918,18 +951,15 @@ fn run_cli_raw(
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
     let start = Instant::now();
-    let mut child = cmd
-        .spawn()
-        .unwrap_or_else(|err| panic!("failed to spawn {}: {err}", binary.display()));
-
-    let mut stdout_pipe = child
-        .stdout
-        .take()
-        .unwrap_or_else(|| panic!("missing stdout pipe"));
-    let mut stderr_pipe = child
-        .stderr
-        .take()
-        .unwrap_or_else(|| panic!("missing stderr pipe"));
+    let Ok(mut child) = cmd.spawn() else {
+        return Err(rendered_args);
+    };
+    let (Some(mut stdout_pipe), Some(mut stderr_pipe)) = (child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(rendered_args);
+    };
 
     let out_thread = thread::spawn(move || {
         let mut buf = Vec::new();
@@ -947,21 +977,17 @@ fn run_cli_raw(
         let _ = child.wait();
         let _ = out_thread.join();
         let _ = err_thread.join();
-        panic!(
-            "CLI command timed out after {:.1}s: {:?}",
-            timeout.as_secs_f64(),
-            rendered_args
-        );
+        return Err(rendered_args);
     };
     let duration = start.elapsed();
     let stdout = out_thread.join().unwrap_or_default();
     let stderr = err_thread.join().unwrap_or_default();
 
-    CommandResult {
+    Ok(CommandResult {
         args: rendered_args,
         code: status.code(),
         stdout,
         stderr,
         duration,
-    }
+    })
 }

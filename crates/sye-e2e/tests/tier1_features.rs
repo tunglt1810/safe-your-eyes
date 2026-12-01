@@ -35,10 +35,6 @@ fn matches_version_contract(trimmed: &str) -> bool {
         && !patch_digits.is_empty()
 }
 
-// ---------------------------------------------------------------------------
-// Area 1A: CLI Info & Config Flags (6 tests)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn test_t1_cli_01_version_flag() {
     let env = SyeTestEnv::new("test_t1_cli_01_version_flag");
@@ -257,10 +253,6 @@ fn test_t1_cli_06_config_override_respected_by_daemon() {
     assert!(secs <= 42, "Unexpected countdown: {secs}");
 }
 
-// ---------------------------------------------------------------------------
-// Area 1B: Daemon Lifecycle & Single-Instance Lock (5 tests)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn test_t1_dmn_01_headless_daemon_startup_and_readiness() {
     let env = SyeTestEnv::new("test_t1_dmn_01_headless_daemon_startup_and_readiness");
@@ -407,10 +399,6 @@ fn test_t1_dmn_05_multi_instance_isolation_via_socket() {
     assert_eq!(st_b["next_break_name"].as_str(), Some("Instance B"));
 }
 
-// ---------------------------------------------------------------------------
-// Area 1C: Status & IPC Control Commands (6 tests)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn test_t1_ipc_01_human_readable_status() {
     let env = SyeTestEnv::new("test_t1_ipc_01_human_readable_status");
@@ -556,10 +544,6 @@ fn test_t1_ipc_06_short_flag_aliases() {
     );
     assert_eq!(daemon.wait(Duration::from_secs(5)).code(), Some(0));
 }
-
-// ---------------------------------------------------------------------------
-// Area 1D: Break Scheduling & --headless Execution (6 tests)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_t1_sch_01_full_headless_short_break_cycle() {
@@ -801,10 +785,6 @@ fn test_t1_sch_06_persist_state_clean_restart() {
     let st = env.status_json(None);
     env.assert_status_schema(&st, Some(true));
 }
-
-// ---------------------------------------------------------------------------
-// Area 1E: Manual Break Triggers & Pause/Disable/Enable (5 tests)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_t1_man_01_manual_take_break_bypasses_prebreak() {

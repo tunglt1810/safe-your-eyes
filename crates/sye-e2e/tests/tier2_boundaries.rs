@@ -6,10 +6,6 @@ use sye_e2e::{DaemonOptions, SyeTestEnv, normalize_state};
 const CONFLICT_ERR: &str = "Cannot combine -b/--short-break with -l/--long-break";
 const NOT_RUNNING_ERR: &str = "Safe Your Eyes is not running";
 
-// ---------------------------------------------------------------------------
-// Area 2A: CLI Argument & Flag Boundary Cases (6 tests)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn test_t2_cli_01_conflicting_short_and_long_break_flags() {
     let env = SyeTestEnv::new("test_t2_cli_01_conflicting_short_and_long_break_flags");
@@ -131,10 +127,6 @@ fn test_t2_cli_06_validate_config_malformed_toml() {
     );
 }
 
-// ---------------------------------------------------------------------------
-// Area 2B: Config Validation & Fallback Corner Cases (6 tests)
-// ---------------------------------------------------------------------------
-
 #[test]
 fn test_t2_cfg_01_zero_interval_rejected() {
     let env = SyeTestEnv::new("test_t2_cfg_01_zero_interval_rejected");
@@ -245,10 +237,6 @@ fn test_t2_cfg_06_missing_config_fallback_on_daemon_startup() {
     let st = env.status_json(None);
     env.assert_status_schema(&st, Some(true));
 }
-
-// ---------------------------------------------------------------------------
-// Area 2C: Daemon-Not-Running & Stale Socket Recovery (6 tests)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_t2_ipc_01_status_when_not_running() {
@@ -374,10 +362,6 @@ fn test_t2_ipc_06_preexisting_dead_uds_file_recovery() {
     let st = env.status_json(Some(&sock_path));
     env.assert_status_schema(&st, Some(true));
 }
-
-// ---------------------------------------------------------------------------
-// Area 2D: Scheduler & Empty/Extreme Break Config Edge Cases (6 tests)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_t2_sch_01_empty_breaks_lists_no_panic() {
@@ -600,10 +584,6 @@ fn test_t2_sch_06_per_break_override_config() {
     let st = env.status_json(None);
     assert_eq!(st["next_break_name"].as_str(), Some("Override Short"));
 }
-
-// ---------------------------------------------------------------------------
-// Area 2E: State Transitions & Rapid IPC Concurrency Edge Cases (6 tests)
-// ---------------------------------------------------------------------------
 
 #[test]
 fn test_t2_con_01_rapid_sequential_ipc_toggle_storm() {

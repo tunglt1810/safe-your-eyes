@@ -325,6 +325,16 @@ fn test_t4_05_crash_sigkill_and_stale_socket_recovery() {
     assert_eq!(d2.wait(Duration::from_secs(5)).code(), Some(0));
 }
 
+// `thread::scope` joins the pollers before it rethrows a panic, so the stop flag must
+// be set on unwind too, or a failed assertion hangs the test.
+struct StopOnDrop<'a>(&'a AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
 #[test]
 fn test_t4_06_multi_client_status_bar_polling_and_control_commands() {
     let env = SyeTestEnv::new("test_t4_06_multi_client_status_bar_polling_and_control_commands");
@@ -342,6 +352,7 @@ fn test_t4_06_multi_client_status_bar_polling_and_control_commands() {
     let observed_states: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
     std::thread::scope(|s| {
+        let _stop_pollers = StopOnDrop(&stop_evt);
         for _ in 0..2 {
             s.spawn(|| {
                 while !stop_evt.load(Ordering::Acquire) {
@@ -408,8 +419,6 @@ fn test_t4_06_multi_client_status_bar_polling_and_control_commands() {
         let dup = env.run_cli(&["--headless"], Some(&env.default_socket), Some(&cfg));
         assert_eq!(dup.exit_code(), 0);
         assert!(dup.stdout.contains("Safe Your Eyes is already running"));
-
-        stop_evt.store(true, Ordering::Release);
     });
 
     let errs = errors.into_inner().unwrap_or_default();

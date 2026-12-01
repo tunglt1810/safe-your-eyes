@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use sye_e2e::{DaemonOptions, SyeTestEnv, desktop, process};
@@ -113,11 +113,15 @@ fn test_gui_smoke_02_overlay_windows() {
         .take()
         .unwrap_or_else(|| panic!("missing overlay stdout"));
 
-    let events: Mutex<Vec<serde_json::Value>> = Mutex::new(Vec::new());
-    let raw_lines: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let events: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+    let raw_lines: Arc<Mutex<Vec<String>>> = Arc::default();
 
-    std::thread::scope(|s| {
-        let reader = s.spawn(|| {
+    // The reader is detached, not scoped: a scope would join it on panic and wait for the
+    // overlay to close stdout, while `ChildGuard` can only kill the overlay after the scope.
+    let reader = {
+        let events = Arc::clone(&events);
+        let raw_lines = Arc::clone(&raw_lines);
+        std::thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 let text = line.trim().to_owned();
                 if text.is_empty() {
@@ -136,70 +140,70 @@ fn test_gui_smoke_02_overlay_windows() {
                         .push(val);
                 }
             }
-        });
+        })
+    };
 
-        let deadline = Instant::now() + Duration::from_secs(15);
-        let mut saw_shown = false;
-        while Instant::now() < deadline {
-            if events
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .iter()
-                .any(|e| e["kind"].as_str() == Some("shown"))
-            {
-                saw_shown = true;
-                break;
-            }
-            if let Ok(Some(status)) = guard.child.try_wait() {
-                let _ = reader.join();
-                panic!(
-                    "Overlay exited early ({status}) before shown event; stdout={:?} stderr={}",
-                    raw_lines.lock().unwrap_or_else(PoisonError::into_inner),
-                    read_log(&log_path)
-                );
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(
-            saw_shown,
-            "Overlay never emitted shown event; stdout={:?}",
-            raw_lines.lock().unwrap_or_else(PoisonError::into_inner)
-        );
-
-        let wins = desktop::wait_for_windows(
-            guard.pid(),
-            expected_displays,
-            400,
-            300,
-            Duration::from_secs(10),
-        );
-        eprintln!(
-            "PASS overlay windows visible ({}/{expected_displays} display(s)): {wins:?}",
-            wins.len()
-        );
-
-        let status = process::wait_timeout(&mut guard.child, Duration::from_secs(15))
-            .unwrap_or_else(|| panic!("Overlay did not exit within 15s: {}", read_log(&log_path)));
-        let _ = reader.join();
-        assert_eq!(
-            status.code(),
-            Some(0),
-            "Overlay exited with {status}: {}",
-            read_log(&log_path)
-        );
-        let all_events = events
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_shown = false;
+    while Instant::now() < deadline {
+        if events
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        assert!(
-            all_events
-                .iter()
-                .any(|e| e["kind"].as_str() == Some("completed")),
-            "Expected completed overlay outcome, got stdout={:?}",
-            raw_lines.lock().unwrap_or_else(PoisonError::into_inner)
-        );
-        eprintln!("PASS overlay completed cleanly: {all_events:?}");
-    });
+            .iter()
+            .any(|e| e["kind"].as_str() == Some("shown"))
+        {
+            saw_shown = true;
+            break;
+        }
+        if let Ok(Some(status)) = guard.child.try_wait() {
+            let _ = reader.join();
+            panic!(
+                "Overlay exited early ({status}) before shown event; stdout={:?} stderr={}",
+                raw_lines.lock().unwrap_or_else(PoisonError::into_inner),
+                read_log(&log_path)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        saw_shown,
+        "Overlay never emitted shown event; stdout={:?}",
+        raw_lines.lock().unwrap_or_else(PoisonError::into_inner)
+    );
+
+    let wins = desktop::wait_for_windows(
+        guard.pid(),
+        expected_displays,
+        400,
+        300,
+        Duration::from_secs(10),
+    );
+    eprintln!(
+        "PASS overlay windows visible ({}/{expected_displays} display(s)): {wins:?}",
+        wins.len()
+    );
+
+    let status = process::wait_timeout(&mut guard.child, Duration::from_secs(15))
+        .unwrap_or_else(|| panic!("Overlay did not exit within 15s: {}", read_log(&log_path)));
+    let _ = reader.join();
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "Overlay exited with {status}: {}",
+        read_log(&log_path)
+    );
+    let all_events = events
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert!(
+        all_events
+            .iter()
+            .any(|e| e["kind"].as_str() == Some("completed")),
+        "Expected completed overlay outcome, got stdout={:?}",
+        raw_lines.lock().unwrap_or_else(PoisonError::into_inner)
+    );
+    eprintln!("PASS overlay completed cleanly: {all_events:?}");
 }
 
 #[cfg(target_os = "macos")]

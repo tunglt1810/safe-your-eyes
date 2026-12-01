@@ -39,7 +39,7 @@ def test_t1_cli_02_print_default_config(env: SyeTestEnv) -> None:
         "long_break_duration_secs": 60,
         "pre_break_warning_secs": 10,
         "strict_break": False,
-        "allow_postpone": False,
+        "allow_postpone": True,
         "postpone_duration_secs": 300,
         "random_order": True,
         "shortcut_disable_secs": 2,

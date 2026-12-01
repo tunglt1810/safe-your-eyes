@@ -675,6 +675,47 @@ pub(crate) const fn buttons_armed(ms_since_show: u64) -> bool {
     ms_since_show >= 320 + BUTTON_ARM_DELAY_MS
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) const fn hover_wants_hold(
+    inside: bool,
+    menu_open: bool,
+    holds: bool,
+    closing: bool,
+) -> bool {
+    (inside || menu_open) && holds && !closing
+}
+
+/// The UI freezes the ring as soon as the pointer enters, before the scheduler answers.
+/// A held-to-unheld update means the scheduler ended the hold at the cap, and a falling
+/// countdown means it refused the hold, so the ring must drain again in both cases.
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) fn hover_freeze_ended(
+    held: bool,
+    was_held: bool,
+    freeze_remaining_secs: Option<u64>,
+    remaining_secs: u64,
+) -> bool {
+    !held && (was_held || freeze_remaining_secs.is_some_and(|secs| remaining_secs < secs))
+}
+
+/// Windows sends `WM_MOUSEMOVE` when a window slides under a still cursor, so a
+/// move counts only once the cursor leaves the spot it had when the banner appeared.
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn pointer_moved_since_show(parked: Option<(i32, i32)>, now: (i32, i32)) -> bool {
+    parked != Some(now)
+}
+
+/// A notice that turns into a countdown banner in place gets new buttons under a
+/// pointer that may already be clicking, so it must arm and track hover anew.
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) const fn banner_starts_fresh(was_visible: bool, mode_changed: bool) -> bool {
+    !was_visible || mode_changed
+}
+
 /// Points on the rounded card edge, clockwise from the top-center, covering the
 /// last `remaining` fraction of the perimeter so the stroke ends at the top-center.
 #[cfg(any(windows, test))]
@@ -946,8 +987,9 @@ mod macos_impl {
     use super::banner_layout as layout;
     use super::{
         BANNER_SLIDE_IN_SECS, BANNER_SLIDE_OUT_SECS, BannerActions, BannerCommand, BannerPalette,
-        COZY_EASE_OUT, COZY_FAST_DURATION_SECS, PreBreakCountdown, ProgressTimeline, buttons_armed,
-        compute_macos_banner_origin, push_banner_command, resolve_dark_mode,
+        COZY_EASE_OUT, COZY_FAST_DURATION_SECS, PreBreakCountdown, ProgressTimeline,
+        banner_starts_fresh, buttons_armed, compute_macos_banner_origin, hover_freeze_ended,
+        hover_wants_hold, push_banner_command, resolve_dark_mode,
     };
     use crate::theme_reveal::{quiet_ca, system_prefers_dark};
     use crate::tray::{ScreenRect, ns_rect_to_screen_rect};
@@ -1116,8 +1158,13 @@ mod macos_impl {
         rect_contains(rect, NSEvent::mouseLocation())
     }
 
-    fn sync_hover_hold(inside: bool) -> Option<bool> {
-        let want = (inside || MENU_OPEN.with(Cell::get)) && HOVER_HOLDS.with(Cell::get);
+    fn sync_hover_hold(inside: bool, closing: bool) -> Option<bool> {
+        let want = hover_wants_hold(
+            inside,
+            MENU_OPEN.with(Cell::get),
+            HOVER_HOLDS.with(Cell::get),
+            closing,
+        );
         if HOVER_SENT.with(Cell::get) == want {
             return None;
         }
@@ -1135,7 +1182,8 @@ mod macos_impl {
         BANNER.with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut()
                 && let Some(banner) = slot.as_mut()
-                && let Some(want) = sync_hover_hold(pointer_inside(&banner.click_shield))
+                && let Some(want) =
+                    sync_hover_hold(pointer_inside(&banner.click_shield), banner.closing)
             {
                 banner.set_pointer_hold(want);
             }
@@ -1144,15 +1192,14 @@ mod macos_impl {
 
     fn on_pointer_event(view: &NSView) {
         POINTER_SEEN.with(|c| c.set(true));
-        if let Some(want) = sync_hover_hold(pointer_inside(view)) {
-            BANNER.with(|slot| {
-                if let Ok(mut slot) = slot.try_borrow_mut()
-                    && let Some(banner) = slot.as_mut()
-                {
-                    banner.set_pointer_hold(want);
-                }
-            });
-        }
+        BANNER.with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut()
+                && let Some(banner) = slot.as_mut()
+                && let Some(want) = sync_hover_hold(pointer_inside(view), banner.closing)
+            {
+                banner.set_pointer_hold(want);
+            }
+        });
     }
 
     fn rect_contains(rect: NSRect, point: NSPoint) -> bool {
@@ -1879,15 +1926,15 @@ mod macos_impl {
                 NSSize::new(lbl_w, lbl_h),
             ));
 
-            self.last_held = held;
-            // A countdown that keeps falling while the pointer rests on the card means the
-            // scheduler refused the hold (cap used up), so the ring must keep draining.
-            if self
-                .freeze_remaining_secs
-                .is_some_and(|secs| countdown.remaining_secs < secs)
-            {
+            if hover_freeze_ended(
+                held,
+                self.last_held,
+                self.freeze_remaining_secs,
+                countdown.remaining_secs,
+            ) {
                 self.freeze_remaining_secs = None;
             }
+            self.last_held = held;
             if reduce_motion {
                 self.timeline = None;
                 self.ring_frozen = false;
@@ -2010,9 +2057,10 @@ mod macos_impl {
 
             COUNTDOWN_MODE.with(|c| c.set(has_countdown));
             HOVER_HOLDS.with(|c| c.set(actions.is_some_and(|a| a.controls.any())));
-            if !was_visible {
+            if banner_starts_fresh(was_visible, mode_changed) {
                 HOVER_SENT.with(|c| c.set(false));
                 POINTER_SEEN.with(|c| c.set(false));
+                SHOWN_AT.with(|c| c.set(Some(Instant::now())));
                 self.ring_frozen = false;
                 self.freeze_remaining_secs = None;
             }
@@ -2177,7 +2225,6 @@ mod macos_impl {
                     .setFrame_display(NSRect::new(NSPoint::new(ox, oy), panel_size), was_visible);
             }
             if !was_visible {
-                SHOWN_AT.with(|c| c.set(Some(Instant::now())));
                 self.panel.orderFrontRegardless();
                 self.play_entrance_animation(reduce_motion);
             }
@@ -2227,7 +2274,7 @@ mod macos_impl {
                     banner.menu_open = !banner.menu_open;
                     MENU_OPEN.with(|c| c.set(banner.menu_open));
                     let inside = pointer_inside(&banner.click_shield);
-                    if let Some(want) = sync_hover_hold(inside) {
+                    if let Some(want) = sync_hover_hold(inside, banner.closing) {
                         banner.set_pointer_hold(want);
                     }
                     banner.relayout(mtm);
@@ -2403,8 +2450,9 @@ mod windows_impl {
     };
     use super::{
         BANNER_SLIDE_IN_SECS, BANNER_SLIDE_OUT_SECS, BannerActions, BannerCommand, BannerPalette,
-        PreBreakCountdown, ProgressTimeline, border_progress_polyline, buttons_armed,
-        compute_windows_banner_origin, cozy_ease_in_t, cozy_ease_out_t, push_banner_command,
+        PreBreakCountdown, ProgressTimeline, banner_starts_fresh, border_progress_polyline,
+        buttons_armed, compute_windows_banner_origin, cozy_ease_in_t, cozy_ease_out_t,
+        hover_freeze_ended, hover_wants_hold, pointer_moved_since_show, push_banner_command,
         resolve_dark_mode, rgb_to_bgr,
     };
     use crate::console::encode_wide_nul as wide_z;
@@ -2651,6 +2699,7 @@ mod windows_impl {
         tracking_leave: bool,
         hover_sent: bool,
         pointer_seen: bool,
+        parked_cursor: Option<(i32, i32)>,
         timer_active: bool,
         size: (i32, i32),
         icon_rect: RECT,
@@ -2755,6 +2804,7 @@ mod windows_impl {
                 tracking_leave: false,
                 hover_sent: false,
                 pointer_seen: false,
+                parked_cursor: None,
                 timer_active: false,
                 size: (0, 0),
                 icon_rect: RECT::default(),
@@ -2982,7 +3032,11 @@ mod windows_impl {
                     ));
                 }
                 if actions.controls.can_pause {
-                    let arrow = if self.menu_open { "\u{25B4}" } else { "\u{25BE}" };
+                    let arrow = if self.menu_open {
+                        "\u{25B4}"
+                    } else {
+                        "\u{25BE}"
+                    };
                     row.push((
                         format!("{} {arrow}", actions.labels.pause),
                         false,
@@ -3092,7 +3146,10 @@ mod windows_impl {
 
         fn resume_ring(&mut self, countdown: PreBreakCountdown) {
             let ratio = self.frozen_ratio.clamp(0.0, 1.0);
-            #[expect(clippy::cast_precision_loss, reason = "total_secs fits comfortably in f64")]
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "total_secs fits comfortably in f64"
+            )]
             let duration_secs = ratio * (countdown.total_secs as f64);
             self.timeline = Some(ProgressTimeline {
                 started_at: Instant::now(),
@@ -3126,7 +3183,12 @@ mod windows_impl {
         }
 
         fn sync_hover_hold(&mut self, inside: bool) {
-            let want = (inside || self.menu_open) && self.hover_holds();
+            let want = hover_wants_hold(
+                inside,
+                self.menu_open,
+                self.hover_holds(),
+                matches!(self.slide, SlideState::Exiting { .. }),
+            );
             if self.hover_sent == want {
                 return;
             }
@@ -3196,10 +3258,14 @@ mod windows_impl {
             if !was_visible || !actions.is_some_and(|a| a.controls.can_pause) {
                 self.menu_open = false;
             }
-            if !was_visible {
+            if banner_starts_fresh(was_visible, mode_changed) {
+                if was_visible {
+                    self.shown_at = Some(Instant::now());
+                }
                 self.tracking_leave = false;
                 self.hover_sent = false;
                 self.pointer_seen = false;
+                self.parked_cursor = Some((cursor.x, cursor.y));
                 self.ring_frozen = false;
                 self.freeze_remaining_secs = None;
                 self.last_ring_step = -1;
@@ -3229,13 +3295,15 @@ mod windows_impl {
             }
 
             let now = Instant::now();
+            let was_held = self.last_held;
             self.last_held = held;
             if let Some(cd) = countdown {
-                // A falling countdown while hovered means the 60s hold cap expired in the scheduler.
-                if self
-                    .freeze_remaining_secs
-                    .is_some_and(|secs| cd.remaining_secs < secs)
-                {
+                if hover_freeze_ended(
+                    held,
+                    was_held,
+                    self.freeze_remaining_secs,
+                    cd.remaining_secs,
+                ) {
                     self.freeze_remaining_secs = None;
                 }
                 if reduce_motion {
@@ -3461,7 +3529,13 @@ mod windows_impl {
             }
         }
 
-        fn paint_border_progress(&self, hdc: HDC, client: RECT, cozy: BannerPalette, cd: PreBreakCountdown) {
+        fn paint_border_progress(
+            &self,
+            hdc: HDC,
+            client: RECT,
+            cozy: BannerPalette,
+            cd: PreBreakCountdown,
+        ) {
             let colors = WinPalette::from_cozy(cozy);
             let ring_w = scale(RING_WIDTH, self.dpi).max(2);
             let inset = ring_w / 2;
@@ -3520,8 +3594,7 @@ mod windows_impl {
                 (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND).unsigned_abs();
             // SAFETY: `hdc` is a live GDI device context; `gdi_pts` stays valid across `Polyline`.
             unsafe {
-                let ring_pen =
-                    ExtCreatePen(pen_style, ring_w.unsigned_abs(), &lb, 0, ptr::null());
+                let ring_pen = ExtCreatePen(pen_style, ring_w.unsigned_abs(), &lb, 0, ptr::null());
                 if !ring_pen.is_null() {
                     let prev_pen = SelectObject(hdc, ring_pen);
                     Polyline(
@@ -3674,6 +3747,13 @@ mod windows_impl {
                         if matches!(banner.slide, SlideState::Exiting { .. }) {
                             return;
                         }
+                        let mut cursor = POINT { x: 0, y: 0 };
+                        // SAFETY: `cursor` is writable storage for a `POINT`.
+                        unsafe { GetCursorPos(&mut cursor) };
+                        if !pointer_moved_since_show(banner.parked_cursor, (cursor.x, cursor.y)) {
+                            return;
+                        }
+                        banner.parked_cursor = None;
                         if !banner.tracking_leave {
                             let mut tme = TRACKMOUSEEVENT {
                                 cbSize: size_u32::<TRACKMOUSEEVENT>(),
@@ -4341,6 +4421,36 @@ mod tests {
                 .as_deref(),
             Some("Postpone 5 min")
         );
+    }
+
+    #[test]
+    fn parked_pointer_under_a_new_banner_is_not_a_move() {
+        assert!(!super::pointer_moved_since_show(Some((960, 20)), (960, 20)));
+        assert!(super::pointer_moved_since_show(Some((960, 20)), (961, 20)));
+        assert!(super::pointer_moved_since_show(None, (960, 20)));
+    }
+
+    #[test]
+    fn hover_freeze_ends_when_the_scheduler_releases_or_refuses_the_hold() {
+        assert!(super::hover_freeze_ended(false, true, Some(5), 5));
+        assert!(super::hover_freeze_ended(false, false, Some(5), 4));
+        assert!(!super::hover_freeze_ended(false, false, Some(5), 5));
+        assert!(!super::hover_freeze_ended(true, true, Some(5), 4));
+    }
+
+    #[test]
+    fn closing_banner_never_holds_the_countdown() {
+        assert!(super::hover_wants_hold(true, false, true, false));
+        assert!(super::hover_wants_hold(false, true, true, false));
+        assert!(!super::hover_wants_hold(true, true, true, true));
+        assert!(!super::hover_wants_hold(true, true, false, false));
+    }
+
+    #[test]
+    fn banner_rearms_when_a_visible_notice_turns_into_a_countdown() {
+        assert!(super::banner_starts_fresh(false, false));
+        assert!(super::banner_starts_fresh(true, true));
+        assert!(!super::banner_starts_fresh(true, false));
     }
 
     #[test]

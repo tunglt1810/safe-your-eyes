@@ -512,6 +512,8 @@ impl<C: Clock> Scheduler<C> {
         }
         let queued = queue.current().clone();
         let effective_warning_secs = self.config.pre_break_warning_secs.min(queued.wait_secs);
+        self.pre_break_hold = None;
+        self.pre_break_hold_used_ms = 0;
         if effective_warning_secs == 0 {
             if let Some(idle) = current_idle
                 && let Some(delay) =
@@ -527,8 +529,6 @@ impl<C: Clock> Scheduler<C> {
             return self.enter_break(now, queued.spec);
         }
         self.state = SchedulerState::PreBreak;
-        self.pre_break_hold = None;
-        self.pre_break_hold_used_ms = 0;
         self.pre_break_notification_active = true;
         self.last_pre_break_notified_secs = Some(effective_warning_secs);
         self.pre_break_total_secs = effective_warning_secs;
@@ -849,7 +849,11 @@ impl<C: Clock> Scheduler<C> {
             };
         }
         let budget_ms = PRE_BREAK_HOLD_MAX_MS.saturating_sub(self.pre_break_hold_used_ms);
-        if self.pre_break_hold.is_some() || budget_ms == 0 || !self.pre_break_controls().any() {
+        if self.pre_break_hold.is_some()
+            || budget_ms == 0
+            || !self.pre_break_notification_active
+            || !self.pre_break_controls().any()
+        {
             return Vec::new();
         }
         let remaining_ms = self.next_break_at_ms.saturating_sub(now);
@@ -2663,6 +2667,49 @@ mod tests {
         assert_eq!(sched.state(), SchedulerState::PreBreak);
         clock.advance_secs(1);
         let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::Break);
+    }
+
+    fn zero_warning_smart_pause_config() -> Config {
+        let mut cfg = test_config();
+        cfg.pre_break_warning_secs = 0;
+        cfg.smart_pause.postpone_if_active = true;
+        cfg
+    }
+
+    #[test]
+    fn stale_hold_does_not_cut_a_later_smart_pause_delay() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = into_pre_break(&mut sched, &clock);
+        let _ = sched.handle_event(SchedulerEvent::PreBreakHold { held: true });
+        let _ = sched.handle_event(SchedulerEvent::ReloadConfig(
+            zero_warning_smart_pause_config(),
+        ));
+        clock.advance_secs(900);
+        let _ = sched.tick_with_policies(Some(Duration::ZERO), None);
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 2);
+        clock.advance_secs(1);
+        let _ = sched.tick_with_policies(Some(Duration::ZERO), None);
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+    }
+
+    #[test]
+    fn hold_is_ignored_without_a_visible_pre_break_banner() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(zero_warning_smart_pause_config(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        clock.advance_secs(900);
+        let _ = sched.tick_with_policies(Some(Duration::ZERO), None);
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+        assert!(
+            sched
+                .handle_event(SchedulerEvent::PreBreakHold { held: true })
+                .is_empty()
+        );
+        clock.advance_secs(2);
+        let _ = sched.tick_with_policies(Some(Duration::from_secs(2)), None);
         assert_eq!(sched.state(), SchedulerState::Break);
     }
 

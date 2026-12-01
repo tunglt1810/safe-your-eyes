@@ -70,12 +70,13 @@
 │   ├── sye-ui/                       # M3 (Native Shell nsh Cozy overlay + settings)
 │   │   ├── Cargo.toml
 │   │   └── src/
-│   └── sye-cli/                      # M4 (single binary: daemon + CLI + subprocesses)
+│   ├── sye-cli/                      # M4 (single binary: daemon + CLI + subprocesses)
+│   │   ├── Cargo.toml
+│   │   └── src/
+│   └── sye-e2e/                      # E2E Testing Track (opaque-box Rust test suite)
 │       ├── Cargo.toml
-│       └── src/
-└── e2e/                              # E2E Testing Track (opaque-box test suite)
-    ├── run_e2e.py                    # Test runner (exits 0 when all pass)
-    └── tests/                        # Tier 1, Tier 2, Tier 3, Tier 4 test suites
+│       ├── src/
+│       └── tests/                    # Tier 1–4 and GUI smoke suites
 ```
 
 ## Feature Inventory
@@ -103,7 +104,7 @@ Every Survey feature is assigned a milestone (none unassigned).
 | F17 | Compact Settings UI | Native Shell (`nsh`) Cozy Settings window: edit intervals/durations/toggles/window rules/exercises, Reset to defaults, autosave | M3 | survey (`spec_miner_survey_2` #28, `spec_miner_survey_3`) |
 | F18 | Single-Binary CLI, Daemon & Subprocess Orchestration | `safe-your-eyes` binary: daemon mode, CLI flags (`--status`, `--enable`, `--disable [MIN]`, `--take-break`, `-b/--short-break`, `-l/--long-break`, `--settings`, `--quit`, `--version`, `--config`, `--socket`, `--headless`), on-demand `--internal-overlay`/`--internal-settings` subprocesses, signal handling, release size verification | M4 | survey (`spec_miner_survey_2` #29, `spec_miner_survey_3`) |
 | F19 | Cross-Platform CI Matrix | `.github/workflows/ci.yml` running `fmt`, `clippy`, `test`, and release build across `ubuntu-latest`, `macos-latest`, `windows-latest` | M4 | survey (`explorer_survey_1`, `spec_miner_survey_3`) |
-| F20 | Opaque-Box E2E Test Suite (Tiers 1–4) | Requirement-driven E2E harness & tests in `e2e/` covering all CLI/config/scheduler/IPC/policy behaviors + `TEST_READY.md` | E2E Track | Project Pattern |
+| F20 | Opaque-Box E2E Test Suite (Tiers 1–4) | Requirement-driven E2E harness & tests in `crates/sye-e2e/` covering all CLI/config/scheduler/IPC/policy behaviors + `TEST_READY.md` | E2E Track | Project Pattern |
 | F21 | Final Verification & Tier 5 Hardening | Pass 100% of E2E Tiers 1–4 + white-box Tier 5 adversarial coverage hardening | M5 | Project Pattern |
 | F22 | macOS AppKit Event Loop, Visible Tray & Interactive Startup/Re-open | `PlatformEventLoop` in `sye-platform` (macOS `NSApplication` + `NSApplicationDelegate` reopen/terminate + `finishLaunching()` + event pump; Windows Win32 message pump), tray error logging, `--background` flag (used by autostart), `-psn_*` ignore, interactive launch & duplicate-launch `OpenSettings` | M6 | survey (`explorer_survey_1`) |
 | F23 | Seamless Themed Hidden Titlebar | `Root::main_window` with `TitleBarStyle::Hidden`, macOS sidebar-integrated `controls_offset`, reactive `title_bar()` insets (macOS left / Windows & Linux right), `.window_drag(true/false)` matching Cozy theme & `ui-demo.gif` | M6 | survey (`explorer_survey_2`, `explorer_survey_3`) |
@@ -121,13 +122,13 @@ Every Survey feature is assigned a milestone (none unassigned).
 | M3 | `ui-overlay-and-settings` | `sye-ui` `longbridge/nsh` Cozy break overlay + Floating Sage Sidebar Settings UI + Buy Me a Coffee link (F16–F17) | M1 | DONE (28/28 tests incl. `nsh_testing::Headless`) |
 | M4 | `cli-daemon-integration` | `sye-cli` single binary, daemon loop, CLI IPC, subprocess launcher, CI matrix, README (F18–F19) | M2, M3 | DONE (3/3 CLI tests + CI) |
 | M5 | `final-e2e-and-hardening` | Phase 1: 100% E2E Tiers 1–4 pass (F21) | M4, E2E Track | DONE (72/72 E2E pass) |
-| E2E | `e2e-testing-track` | Independent opaque-box E2E test infra (`TEST_INFRA.md`) + Tiers 1–4 suite (`e2e/`) (F20) | none | DONE (72/72 pass) |
+| E2E | `e2e-testing-track` | Independent opaque-box E2E test infra (`TEST_INFRA.md`) + Tiers 1–4 suite (`crates/sye-e2e/`) (F20) | none | DONE (72/72 pass) |
 | M6 | `macos-v011-fixes` | macOS startup/tray/re-open + Cozy UI parity (hidden themed titlebar, concentric borders, toggle fix, per-screen titles, top-right theme switcher & circular reveal) (F22–F27) | M1–M5 | DONE (133/133 unit/headless + 72/72 E2E) |
 
 ## Interface Contracts
 
 ### 1. CLI & Process Entry Point (`safe-your-eyes`)
-Used by both `sye-cli` (M4, M6) and `e2e/` (E2E Testing Track):
+Used by both `sye-cli` (M4, M6) and `crates/sye-e2e/` (E2E Testing Track):
 - **Binary name**: `safe-your-eyes` (`target/debug/safe-your-eyes` or `target/release/safe-your-eyes`)
 - **Global options**:
   - `--config <PATH>`: Override config TOML file path (default: OS config dir `safe-your-eyes/config.toml`).
@@ -154,7 +155,7 @@ Used by both `sye-cli` (M4, M6) and `e2e/` (E2E Testing Track):
 ### 2. `sye-core` ↔ `sye-platform` & `sye-ui`
 Defined in `crates/sye-core/src/`:
 - `ThemeMode` (`#[serde(rename_all = "snake_case")]`, default `System`): `System | Light | Dark`.
-- `Config` (TOML-serializable, `#[serde(default)]`): `theme: ThemeMode` (default `system`), `short_break_interval_secs` (900), `short_break_duration_secs` (15), `long_break_interval_secs` (4500), `long_break_duration_secs` (60), `pre_break_warning_secs` (10), `strict_break` (false), `allow_postpone` (false), `postpone_duration_secs` (300), `random_order` (true), `shortcut_disable_secs` (2), `fade_in_ms` (1500), `persist_state` (false), `smart_pause` (`enabled`, `idle_threshold_secs`, `postpone_if_active`), `do_not_disturb` (`enabled`, `skip_break_windows`, `take_break_windows`, `while_on_battery`), `audible_alert` (`pre_break`, `post_break`, `volume`), `limit_consecutive_skips` (`enabled`, `max_skips`), `short_breaks: Vec<BreakSpec>`, `long_breaks: Vec<BreakSpec>`.
+- `Config` (TOML-serializable, `#[serde(default)]`): `theme: ThemeMode` (default `system`), `short_break_interval_secs` (900), `short_break_duration_secs` (15), `long_break_interval_secs` (4500), `long_break_duration_secs` (60), `pre_break_warning_secs` (10), `strict_break` (false), `allow_postpone` (true), `postpone_duration_secs` (300), `random_order` (true), `shortcut_disable_secs` (2), `fade_in_ms` (1500), `persist_state` (false), `smart_pause` (`enabled`, `idle_threshold_secs`, `postpone_if_active`), `do_not_disturb` (`enabled`, `skip_break_windows`, `take_break_windows`, `while_on_battery`), `audible_alert` (`pre_break`, `post_break`, `volume`), `limit_consecutive_skips` (`enabled`, `max_skips`), `short_breaks: Vec<BreakSpec>`, `long_breaks: Vec<BreakSpec>`.
 - `SchedulerState`: `Start`, `Waiting`, `PreBreak`, `Break`, `Stopped`, `Quit`, `Resting`.
 - `SchedulerAction`: `NotifyPreBreak { break_spec, warning_secs }`, `DismissNotification`, `PlayChime { kind: ChimeKind, volume: u8 }`, `ShowOverlay(OverlayRequest)`, `CloseOverlay`, `UpdateTray(TraySnapshot)`, `PersistSession(SessionState)`.
 - `OverlayRequest`: `{ break_type, title, duration_secs, strict_break, allow_postpone, postpone_duration_secs, shortcut_disable_secs, fade_in_ms, status_note: Option<String> }`.

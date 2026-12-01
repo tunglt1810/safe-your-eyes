@@ -2,6 +2,18 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
+## [Unreleased]
+
+### Added
+
+- Pre-break banner actions: add **Postpone**, **Skip**, and **Pause** (`30 minutes`, `1 hour`, or `Until I resume` inline menu on macOS and Windows; **Pause 30 minutes** freedesktop action on Linux), enforcing `strict_break`, `allow_postpone`, and `limit_consecutive_skips`.
+- Pre-break hover hold: hovering the macOS or Windows banner (or keeping the Pause menu open) pauses the countdown for up to 60 seconds per break warning.
+
+### Changed
+
+- Pre-break banner (macOS and Windows): move to top-center with slide-and-fade entrance and exit animations (fade-only when Reduce Motion is enabled), replace the bottom progress bar with a 3px clockwise rounded-border progress ring that shifts to `focus-ring` in the final 3 seconds, and disable click-to-dismiss on the card body.
+- Config schema v2: enable `allow_postpone = true` by default and migrate existing `schema_version = 1` configuration files automatically.
+
 ## [0.6.1] - 2026-11-30
 
 ### Added

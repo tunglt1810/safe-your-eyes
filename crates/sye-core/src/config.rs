@@ -5,7 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
 
 pub const DEFAULT_SHORT_BREAK_NAMES: [&str; 13] = [
     "Gently close your eyes",
@@ -189,7 +189,7 @@ impl Default for Config {
             long_break_duration_secs: 60,
             pre_break_warning_secs: 10,
             strict_break: false,
-            allow_postpone: false,
+            allow_postpone: true,
             postpone_duration_secs: 300,
             random_order: true,
             shortcut_disable_secs: 2,
@@ -330,11 +330,41 @@ impl Config {
     }
 
     pub fn from_toml_str(input: &str) -> Result<Self, ConfigError> {
-        let cfg: Self = toml::from_str(input).map_err(|err| ConfigError::Parse {
+        let mut cfg: Self = toml::from_str(input).map_err(|err| ConfigError::Parse {
             message: err.to_string(),
         })?;
+        if cfg.schema_version == 1 {
+            // v1 files store the old default `false` because the daemon writes the full config,
+            // so the stored value cannot tell a user choice from the default.
+            cfg.allow_postpone = true;
+            cfg.schema_version = 2;
+        }
         cfg.validate()?;
         Ok(cfg)
+    }
+
+    pub fn migrate_file(path: &Path) -> Result<bool, ConfigError> {
+        let content = match fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(err) => {
+                return Err(ConfigError::Io {
+                    message: err.to_string(),
+                });
+            }
+        };
+        let table: toml::Table = toml::from_str(&content).map_err(|err| ConfigError::Parse {
+            message: err.to_string(),
+        })?;
+        if table
+            .get("schema_version")
+            .and_then(toml::Value::as_integer)
+            != Some(1)
+        {
+            return Ok(false);
+        }
+        Self::from_toml_str(&content)?.save_to_path(path)?;
+        Ok(true)
     }
 
     pub fn to_toml_string(&self) -> Result<String, ConfigError> {
@@ -416,7 +446,7 @@ mod tests {
         assert_eq!(cfg.long_break_duration_secs, 60);
         assert_eq!(cfg.pre_break_warning_secs, 10);
         assert!(!cfg.strict_break);
-        assert!(!cfg.allow_postpone);
+        assert!(cfg.allow_postpone);
         assert_eq!(cfg.postpone_duration_secs, 300);
         assert!(cfg.random_order);
         assert_eq!(cfg.shortcut_disable_secs, 2);
@@ -619,6 +649,63 @@ mod tests {
         assert_eq!(loaded, custom);
 
         let _ = fs::remove_dir_all(&repo_tmp);
+        Ok(())
+    }
+
+    #[test]
+    fn v1_config_migrates_allow_postpone_to_true() -> Result<(), ConfigError> {
+        let cfg = Config::from_toml_str("schema_version = 1\nallow_postpone = false\n")?;
+        assert_eq!(cfg.schema_version, 2);
+        assert!(cfg.allow_postpone);
+        Ok(())
+    }
+
+    #[test]
+    fn v2_config_keeps_allow_postpone_false() -> Result<(), ConfigError> {
+        let cfg = Config::from_toml_str("schema_version = 2\nallow_postpone = false\n")?;
+        assert!(!cfg.allow_postpone);
+        Ok(())
+    }
+
+    #[test]
+    fn default_config_allows_postpone() {
+        assert!(Config::default().allow_postpone);
+        assert_eq!(Config::default().schema_version, 2);
+    }
+
+    fn migrate_test_dir(name: &str) -> Result<PathBuf, io::Error> {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join(".tmp")
+            .join(name);
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn migrate_file_rewrites_v1_once() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = migrate_test_dir("sye-core-config-migrate")?;
+        let path = dir.join("config.toml");
+        fs::write(&path, "schema_version = 1\nallow_postpone = false\n")?;
+
+        assert!(Config::migrate_file(&path)?);
+        let loaded = Config::load_from_path(&path)?;
+        assert_eq!(loaded.schema_version, 2);
+        assert!(loaded.allow_postpone);
+        assert!(!Config::migrate_file(&path)?);
+        assert!(!Config::migrate_file(&dir.join("missing.toml"))?);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_file_reports_io_error_without_panicking() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = migrate_test_dir("sye-core-config-migrate-io")?;
+        let result = Config::migrate_file(&dir);
+        assert!(matches!(result, Err(ConfigError::Io { .. })));
+        let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
 }

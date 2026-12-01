@@ -5,6 +5,7 @@ members = [
     "crates/sye-platform",
     "crates/sye-ui",
     "crates/sye-cli",
+    "crates/sye-e2e",
 ]
 
 [workspace.package]

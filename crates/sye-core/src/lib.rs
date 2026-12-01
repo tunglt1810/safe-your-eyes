@@ -108,8 +108,8 @@ pub use policies::{
 };
 pub use queue::{BreakQueue, QueuedBreak, ResolvedBreak};
 pub use scheduler::{
-    OverlayOutcome, OverlayRequest, Scheduler, SchedulerAction, SchedulerEvent, SchedulerState,
-    StatusSnapshot, TraySnapshot,
+    OverlayOutcome, OverlayRequest, PRE_BREAK_HOLD_MAX_MS, PreBreakControls, Scheduler,
+    SchedulerAction, SchedulerEvent, SchedulerState, StatusSnapshot, TraySnapshot,
 };
 pub use session::{SESSION_SCHEMA_VERSION, SessionError, SessionState};
 pub use traits::{Clock, DndQueryOptions, FakeClock, PlatformError};

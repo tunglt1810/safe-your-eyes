@@ -1,0 +1,105 @@
+[package]
+name = "sye-e2e"
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Opaque-box E2E and desktop GUI smoke test suite for safe-your-eyes"
+
+[features]
+default = []
+e2e = []
+gui-smoke = []
+
+[[test]]
+name = "tier1_features"
+required-features = ["e2e"]
+
+[[test]]
+name = "tier2_boundaries"
+required-features = ["e2e"]
+
+[[test]]
+name = "tier3_combinations"
+required-features = ["e2e"]
+
+[[test]]
+name = "tier4_scenarios"
+required-features = ["e2e"]
+
+[[test]]
+name = "gui_smoke"
+required-features = ["gui-smoke"]
+
+[dependencies]
+serde_json = { workspace = true }
+toml = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "libc",
+    "NSRunningApplication",
+] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = [
+    "std",
+    "CFArray",
+    "CFCGTypes",
+    "CFDictionary",
+    "CFNumber",
+    "CFString",
+] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = [
+    "CGDirectDisplay",
+    "CGError",
+    "CGGeometry",
+    "CGWindow",
+] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints.rust]
+unsafe_code = "deny"
+unreachable_pub = "warn"
+
+[lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+style = { level = "warn", priority = -1 }
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+
+cloned_instead_of_copied = "warn"
+doc_markdown = "warn"
+explicit_iter_loop = "warn"
+implicit_clone = "warn"
+inefficient_to_string = "warn"
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+match_wildcard_for_single_variants = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+unnested_or_patterns = "warn"
+unused_self = "warn"
+wildcard_imports = "warn"
+
+or_fun_call = "warn"
+redundant_clone = "warn"
+redundant_else = "warn"
+significant_drop_tightening = "warn"
+use_self = "warn"
+
+dbg_macro = "warn"
+unwrap_used = "deny"
+expect_used = "deny"
+todo = "deny"
+unimplemented = "deny"

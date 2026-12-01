@@ -2,18 +2,18 @@
 
 ## 1. Test Philosophy
 
-The `e2e/` test suite is an **opaque-box, requirement-driven** end-to-end verification suite derived strictly from `PROJECT.md` (`§ Feature Inventory` F1–F21 and `§ Interface Contracts § 1–2`).
+The `crates/sye-e2e/` test suite is an **opaque-box, requirement-driven** end-to-end verification suite derived strictly from `PROJECT.md` (`§ Feature Inventory` F1–F21 and `§ Interface Contracts § 1–2`).
 
-- **Zero Rust internals coupling**: Tests never import Rust crates, read `crates/` source code, or inspect internal structs. Every assertion observes only external process behavior: CLI flags, exit codes, `stdout`/`stderr`, TOML configs (`--config`), Unix domain sockets / pipes (`--socket`), and `--status --json` responses.
-- **Zero external Python dependencies**: Uses **Python 3.11+ standard library only** (`argparse`, `atexit`, `concurrent.futures`, `json`, `os`, `pathlib`, `re`, `secrets`, `shutil`, `signal`, `socket`, `subprocess`, `sys`, `threading`, `time`, `tomllib`, `traceback`).
-- **Deterministic & fast**: Timing-sensitive scheduler tests use compressed intervals (2–3s intervals, 1s durations, 1s pre-break warnings) and monotonic polling (`wait_until`) instead of brittle fixed sleeps. All 4 tiers run end-to-end in ~60–90 seconds.
-- **Strict workspace & process hygiene**: All temporary configs, daemon logs, isolated `HOME`/`XDG_*`/`TMPDIR` directories, and IPC sockets live strictly under `<repo>/.tmp/e2e/` (never OS temp directories). Signal handlers, `atexit`, and 3-stage daemon teardown guarantee zero leaked processes or artifacts on pass, fail, or interrupt.
+- **Zero Rust internals coupling**: `sye-e2e` never depends on `sye-core`, `sye-platform`, or `sye-ui`. Every assertion observes only external process behavior: CLI flags, exit codes, `stdout`/`stderr`, TOML configs (`--config`), Unix domain sockets / pipes (`--socket`), `--status --json` responses, and OS window server probes (`desktop.rs`).
+- **Workspace-isolated execution**: `sye-e2e` gates its tests behind opt-in Cargo features (`e2e` and `gui-smoke` via `required-features`) so `cargo test --workspace` stays fast without launching daemons or desktop windows.
+- **Deterministic & fast**: Timing-sensitive scheduler tests use compressed intervals (2–3s intervals, 1s durations, 1s pre-break warnings) and monotonic polling (`wait_until`) instead of brittle fixed sleeps. Running Tiers 1–4 with `--test-threads=4` completes in ~40 seconds.
+- **Strict workspace & process hygiene**: All temporary configs, daemon logs, isolated `HOME`/`XDG_*`/`TMPDIR` directories, and IPC sockets live strictly under `<repo>/.tmp/e2e/` (never OS temp directories). Rust `Drop` handlers execute 3-stage daemon teardown (`--quit` → `SIGTERM`/`killpg` → `SIGKILL`) to guarantee zero leaked processes or artifacts on pass or panic.
 
 ---
 
 ## 2. Feature Inventory Mapped to `PROJECT.md` (F1–F21)
 
-| # | Feature | Milestone | E2E Coverage | Covered in `e2e/` (Opaque-Box) | Covered in Unit / Integration / GUI / CI |
+| # | Feature | Milestone | E2E Coverage | Covered in `crates/sye-e2e/` (Opaque-Box) | Covered in Unit / Integration / GUI / CI |
 |---|---|---|---|---|---|
 | **F1** | Project Specs, ADRs, Glossary & Hygiene | M1 | Non-E2E | — | Repo docs, `.gitignore`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`. |
 | **F2** | Dual-Tier Break Queue | M1 | **Full E2E** | Default 13 short + 6 long exercises via `--print-default-config` (T1); compressed short→short→long cycle (T1, T3, T4); `random_order = false` sequential wrap-around (T1, T3); per-break override config (T2). | `sye-core` unit tests for exact 4:1 math, random shuffle distribution, empty-queue guards. |
@@ -34,7 +34,7 @@ The `e2e/` test suite is an **opaque-box, requirement-driven** end-to-end verifi
 | **F17** | Compact Settings UI | M3 | Non-E2E (GUI) | CLI help presence check (T1). | `sye-ui` unit & display-server verification for Settings window Save/Cancel/Reset. |
 | **F18** | Single-Binary CLI, Daemon & Subprocess Orchestration | M4 | **Full E2E** | All CLI flags, exit codes, exact stdout/stderr contracts, daemon lifecycle, `SIGTERM`/`SIGKILL` handling (T1–T4). | Release binary size check & subprocess launcher unit tests. |
 | **F19** | Cross-Platform CI Matrix | M4 | Non-E2E | — | `.github/workflows/ci.yml` on Linux, macOS, Windows. |
-| **F20** | Opaque-Box E2E Test Suite (Tiers 1–4) | E2E Track | **This Deliverable** | `TEST_INFRA.md`, `e2e/run_e2e.py`, `e2e/harness.py`, `e2e/tests/test_tier{1..4}_*.py`. | — |
+| **F20** | Opaque-Box E2E Test Suite (Tiers 1–4) | E2E Track | **This Deliverable** | `TEST_INFRA.md`, `crates/sye-e2e/src/{lib,process,desktop}.rs`, `crates/sye-e2e/tests/{tier1_features,tier2_boundaries,tier3_combinations,tier4_scenarios,gui_smoke}.rs`. | — |
 | **F21** | Final Verification & Tier 5 Hardening | M5 | **Gate + Hardening** | 100% pass of Tiers 1–4 required before M5 Phase 2. | M5 Phase 2 adds Tier 5 white-box adversarial tests. |
 
 ---
@@ -42,34 +42,37 @@ The `e2e/` test suite is an **opaque-box, requirement-driven** end-to-end verifi
 ## 3. Test Architecture
 
 ```
-e2e/
-├── run_e2e.py                        # Executable CLI runner, tier orchestration, summary & exit codes
-├── harness.py                        # Stdlib-only harness: SyeTestEnv, DaemonHandle, TOML & polling helpers
+crates/sye-e2e/
+├── Cargo.toml                        # Features: e2e, gui-smoke (required-features)
+├── src/
+│   ├── lib.rs                        # SyeTestEnv, DaemonHandle, TOML merge & wait_until
+│   ├── process.rs                    # Process group & 3-stage shutdown helpers
+│   └── desktop.rs                    # OS window server probes (Linux/macOS/Windows)
 └── tests/
-    ├── __init__.py
-    ├── test_tier1_features.py        # Tier 1: Core Feature Coverage (28 tests across 5 areas)
-    ├── test_tier2_boundaries.py      # Tier 2: Boundary & Corner Cases (30 tests across 5 areas)
-    ├── test_tier3_combinations.py    # Tier 3: Pairwise Cross-Feature Combinations (8 tests)
-    └── test_tier4_scenarios.py       # Tier 4: Real-World End-User Scenarios (6 scenarios)
+    ├── tier1_features.rs             # Tier 1: Core Feature Coverage (28 tests across 5 areas)
+    ├── tier2_boundaries.rs           # Tier 2: Boundary & Corner Cases (30 tests across 5 areas)
+    ├── tier3_combinations.rs         # Tier 3: Pairwise Cross-Feature Combinations (8 tests)
+    ├── tier4_scenarios.rs            # Tier 4: Real-World End-User Scenarios (6 scenarios)
+    └── gui_smoke.rs                  # Real-OS GUI window smoke checks
 ```
 
 ### 3.1 Workspace Isolation (`<repo>/.tmp/e2e/`)
-- Each test runs inside `SyeTestEnv`, which creates `<repo>/.tmp/e2e/run_<pid>/<test_id>/` containing dedicated `home/`, `tmp/`, `xdg_config/`, `xdg_data/`, `xdg_state/`, `xdg_cache/`, and `xdg_runtime/` (`0o700`).
+- Each test creates a `SyeTestEnv` pointing to `<repo>/.tmp/e2e/run_<pid>/<test_id>/` containing dedicated `home/`, `tmp/`, `xdg_config/`, `xdg_data/`, `xdg_state/`, `xdg_cache/`, and `xdg_runtime/` (`0o700`).
 - Every subprocess receives a sanitized environment with `HOME`, `TMPDIR`, `TEMP`, `TMP`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME`, and `XDG_RUNTIME_DIR` pointing inside that test's isolated directory.
-- Config builders bootstrap from `safe-your-eyes --print-default-config` (parsed via stdlib `tomllib`), deep-merge only test overrides, and serialize via `toml_dumps`. This preserves schema version fields and any forward-compatible defaults.
+- Config builders bootstrap from `safe-your-eyes --print-default-config` (parsed via `toml::Table`), deep-merge only test overrides, and serialize via `toml::to_string_pretty`. This preserves schema version fields and any forward-compatible defaults.
 
 ### 3.2 Flat UDS Socket Path Strategy
 - Linux (`sun_path = 108` bytes) and macOS (`sun_path = 104` bytes) enforce strict Unix domain socket path limits.
-- Instead of nesting sockets under per-test directories, `harness.py` allocates short flat socket paths directly under `<repo>/.tmp/e2e/s_<pid4><seq3>.sock` and asserts `len(utf8_bytes) <= 103` before launching any daemon.
-- On Windows (`os.name == "nt"`), named pipe identifiers (`sye_e2e_<pid4><seq3>`) are allocated instead.
+- Instead of nesting sockets under per-test directories, `alloc_flat_socket()` allocates short flat socket paths directly under `<repo>/.tmp/e2e/s_<pid4><seq3>.sock` and asserts `encoded_len <= 103` before launching any daemon.
+- On Windows, named pipe identifiers (`sye_e2e_<pid4><seq3>`) are allocated instead.
 
 ### 3.3 Daemon Lifecycle & 3-Stage Cleanup
-- `DaemonHandle` spawns daemons with `start_new_session=True` (dedicated process group) and **file-backed** `stdout`/`stderr` logs inside the test directory (eliminating 64 KB pipe-buffer deadlocks).
-- `stop()` executes a 3-stage guaranteed teardown:
-  1. **Graceful IPC**: `<bin> --socket <sock> --quit` + `proc.wait(timeout)`.
-  2. **`SIGTERM`**: `os.killpg(pid, SIGTERM)` + wait.
-  3. **`SIGKILL`**: `os.killpg(pid, SIGKILL)` + wait.
-- Global `atexit`, `SIGINT`, and `SIGTERM` hooks stop any tracked daemons and delete `<repo>/.tmp/e2e/run_<pid>/` and allocated sockets (unless `--keep-tmp` is passed).
+- `DaemonHandle` spawns daemons in their own process group (`process_group(0)` on Unix) and **file-backed** `stdout`/`stderr` logs inside the test directory (eliminating 64 KB pipe-buffer deadlocks).
+- `stop()` executes a 3-stage guaranteed teardown on `Drop`:
+  1. **Graceful IPC**: `<bin> --socket <sock> --quit` + wait.
+  2. **`SIGTERM`**: `killpg(pid, SIGTERM)` + wait.
+  3. **`SIGKILL`**: `killpg(pid, SIGKILL)` + wait.
+- Dropping `SyeTestEnv` stops all tracked daemons and deletes `<repo>/.tmp/e2e/run_<pid>/` and allocated sockets (unless `SYE_E2E_KEEP_TMP=1` is set).
 
 ---
 
@@ -90,32 +93,30 @@ e2e/
 
 | Tier | Requirement | Implemented |
 |---|---|---|
-| **Tier 1** (`test_tier1_features.py`) | >= 5 tests per major feature area (5 areas) | **28 tests** (6 + 5 + 6 + 6 + 5) |
-| **Tier 2** (`test_tier2_boundaries.py`) | >= 5 boundary/corner tests per feature area (5 areas) | **30 tests** (6 + 6 + 6 + 6 + 6) |
-| **Tier 3** (`test_tier3_combinations.py`) | Pairwise cross-feature combinations | **8 tests** |
-| **Tier 4** (`test_tier4_scenarios.py`) | >= 5 realistic end-user scenarios | **6 scenarios** |
-| **Total** | **100% pass required** (`exit 0` only when `failed == 0` and `errors == 0`) | **72 tests** |
+| **Tier 1** (`tier1_features.rs`) | >= 5 tests per major feature area (5 areas) | **28 tests** (6 + 5 + 6 + 6 + 5) |
+| **Tier 2** (`tier2_boundaries.rs`) | >= 5 boundary/corner tests per feature area (5 areas) | **30 tests** (6 + 6 + 6 + 6 + 6) |
+| **Tier 3** (`tier3_combinations.rs`) | Pairwise cross-feature combinations | **8 tests** |
+| **Tier 4** (`tier4_scenarios.rs`) | >= 5 realistic end-user scenarios | **6 scenarios** |
+| **Total** | **100% pass required** (`exit 0` only when `failed == 0`) | **72 tests** |
 
 ---
 
 ## 6. How to Run
 
 ```bash
-# Run all 4 tiers against the debug binary (default --bin target/debug/safe-your-eyes)
-python3 e2e/run_e2e.py --bin target/debug/safe-your-eyes --tier all
+# Run all 4 tiers against the debug binary
+cargo build --bin safe-your-eyes
+SYE_E2E_BIN=target/debug/safe-your-eyes cargo test -p sye-e2e --features e2e -- --test-threads=4
 
-# Run a single tier or comma-separated tiers with verbose output
-python3 e2e/run_e2e.py --bin target/debug/safe-your-eyes --tier 1 -v
-python3 e2e/run_e2e.py --bin target/debug/safe-your-eyes --tier 1,2
+# Run a single tier
+SYE_E2E_BIN=target/debug/safe-your-eyes cargo test -p sye-e2e --features e2e --test tier1_features
 
 # Run against the release binary
-python3 e2e/run_e2e.py --bin target/release/safe-your-eyes --tier all
+SYE_E2E_BIN=target/release/safe-your-eyes cargo test -p sye-e2e --features e2e -- --test-threads=4
+
+# Run desktop GUI smoke tests (must run sequentially)
+SYE_E2E_BIN=target/debug/safe-your-eyes cargo test -p sye-e2e --features gui-smoke --test gui_smoke -- --test-threads=1
 
 # Retain <repo>/.tmp/e2e/run_<pid>/ logs and configs for post-mortem debugging
-python3 e2e/run_e2e.py --bin target/debug/safe-your-eyes --tier 4 --keep-tmp
+SYE_E2E_KEEP_TMP=1 SYE_E2E_BIN=target/debug/safe-your-eyes cargo test -p sye-e2e --features e2e --test tier4_scenarios
 ```
-
-### Runner Exit Codes
-- `0`: All selected tests passed (100% pass).
-- `1`: One or more tests failed or errored.
-- `2`: Invalid CLI arguments or missing/non-executable `--bin` path.

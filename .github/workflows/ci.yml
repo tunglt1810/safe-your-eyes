@@ -8,7 +8,6 @@ on:
       - "crates/**"
       - "assets/**"
       - "packaging/**"
-      - "e2e/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/ci.yml"
@@ -52,6 +51,7 @@ jobs:
       - name: Run Clippy
         run: |
           cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy -p sye-e2e --all-targets --all-features -- -D warnings
           cargo clippy -p sye-cli -p sye-platform -p sye-ui --all-targets --features msstore -- -D warnings
 
       - name: Run unit and headless UI tests
@@ -63,8 +63,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo build --bin safe-your-eyes
-          python3 e2e/run_e2e.py --bin target/debug/safe-your-eyes --tier all
-          xvfb-run -a -s "-screen 0 1920x1080x24" python3 e2e/gui_smoke.py --bin target/debug/safe-your-eyes
+          SYE_E2E_BIN=target/debug/safe-your-eyes cargo test -p sye-e2e --features e2e -- --test-threads=4
+          cargo test -p sye-e2e --features gui-smoke --test gui_smoke --no-run
+          SYE_E2E_BIN=target/debug/safe-your-eyes xvfb-run -a -s "-screen 0 1920x1080x24" cargo test -p sye-e2e --features gui-smoke --test gui_smoke -- --test-threads=1
 
       - name: Build release binary
         run: cargo build --release --bin safe-your-eyes
@@ -74,12 +75,12 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            python e2e/run_e2e.py --bin target/release/safe-your-eyes.exe --tier all
-            python e2e/gui_smoke.py --bin target/release/safe-your-eyes.exe
+            export SYE_E2E_BIN=target/release/safe-your-eyes.exe
           else
-            python3 e2e/run_e2e.py --bin target/release/safe-your-eyes --tier all
-            python3 e2e/gui_smoke.py --bin target/release/safe-your-eyes
+            export SYE_E2E_BIN=target/release/safe-your-eyes
           fi
+          cargo test -p sye-e2e --features e2e -- --test-threads=4
+          cargo test -p sye-e2e --features gui-smoke --test gui_smoke -- --test-threads=1
 
       - name: Calculate release SHA-256 and scan with VirusTotal
         shell: bash

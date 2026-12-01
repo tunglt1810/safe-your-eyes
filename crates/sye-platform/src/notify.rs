@@ -10,7 +10,9 @@ use std::time::Instant;
 use notify_rust::{Hint, Notification, Timeout};
 #[cfg(any(target_os = "macos", windows, test))]
 use sye_core::cozy;
-use sye_core::{BreakType, Locale, PlatformError, ThemeMode, localize_exercise_name};
+use sye_core::{
+    BreakType, Locale, PlatformError, PreBreakControls, ThemeMode, localize_exercise_name,
+};
 
 #[cfg(all(unix, not(target_os = "macos")))]
 const APP_NAME: &str = "Safe Your Eyes";
@@ -76,17 +78,65 @@ mod banner_layout {
     pub(crate) const BADGE_WIDTH: i32 = 64;
     pub(crate) const BADGE_HEIGHT: i32 = 32;
     pub(crate) const BADGE_GAP: i32 = 12;
-    pub(crate) const PROGRESS_H: i32 = 4;
-    pub(crate) const PROGRESS_GAP: i32 = 12;
 }
 
 // Cozy v0.2.0 motion tokens (`tunglt1810/cozy`: `tokens/cozy.tokens.json`).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 const COZY_EASE_OUT: (f32, f32, f32, f32) = (0.22, 1.0, 0.36, 1.0);
-#[cfg(any(target_os = "macos", test))]
-const COZY_ENTER_DURATION_SECS: f64 = 0.26;
+#[cfg(any(windows, test))]
+const COZY_EASE_IN: (f32, f32, f32, f32) = (0.4, 0.0, 1.0, 1.0);
 #[cfg(any(target_os = "macos", test))]
 const COZY_FAST_DURATION_SECS: f64 = 0.16;
+
+#[cfg(any(windows, test))]
+fn cubic_bezier_y(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let sample = |u: f64, p1: f64, p2: f64| {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
+    };
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        if sample(mid, x1, x2) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    sample(0.5 * (lo + hi), y1, y2).clamp(0.0, 1.0)
+}
+
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn cozy_ease_out_t(t: f64) -> f64 {
+    cubic_bezier_y(
+        f64::from(COZY_EASE_OUT.0),
+        f64::from(COZY_EASE_OUT.1),
+        f64::from(COZY_EASE_OUT.2),
+        f64::from(COZY_EASE_OUT.3),
+        t,
+    )
+}
+
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn cozy_ease_in_t(t: f64) -> f64 {
+    cubic_bezier_y(
+        f64::from(COZY_EASE_IN.0),
+        f64::from(COZY_EASE_IN.1),
+        f64::from(COZY_EASE_IN.2),
+        f64::from(COZY_EASE_IN.3),
+        t,
+    )
+}
 
 // Cozy v0.2.0 color tokens (`tunglt1810/cozy`: `tokens/cozy.tokens.json`).
 #[cfg(any(target_os = "macos", windows, test))]
@@ -294,6 +344,47 @@ struct LinuxActive {
     user_closed: Arc<AtomicBool>,
 }
 
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const LINUX_ACTION_POSTPONE: &str = "postpone";
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const LINUX_ACTION_SKIP: &str = "skip";
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const LINUX_ACTION_PAUSE_30M: &str = "pause_30m";
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[must_use]
+pub(crate) fn linux_action_to_command(id: &str) -> Option<BannerCommand> {
+    match id {
+        LINUX_ACTION_POSTPONE => Some(BannerCommand::Postpone),
+        LINUX_ACTION_SKIP => Some(BannerCommand::Skip),
+        LINUX_ACTION_PAUSE_30M => Some(BannerCommand::Pause { minutes: Some(30) }),
+        _ => None,
+    }
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[must_use]
+pub(crate) fn linux_notification_actions(
+    locale: Locale,
+    controls: PreBreakControls,
+) -> Vec<(&'static str, String)> {
+    let labels = pre_break_button_labels(locale, controls.postpone_secs);
+    let mut actions = Vec::new();
+    if let Some(postpone) = labels.postpone {
+        actions.push((LINUX_ACTION_POSTPONE, postpone));
+    }
+    if controls.can_skip {
+        actions.push((LINUX_ACTION_SKIP, labels.skip.to_owned()));
+    }
+    if controls.can_pause {
+        actions.push((
+            LINUX_ACTION_PAUSE_30M,
+            format!("{} {}", labels.pause, labels.pause_30m),
+        ));
+    }
+    actions
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 fn spawn_close_listener(id: u32, user_closed: &Arc<AtomicBool>) {
     let user_closed = Arc::clone(user_closed);
@@ -301,11 +392,16 @@ fn spawn_close_listener(id: u32, user_closed: &Arc<AtomicBool>) {
         .name("sye-notify-close".to_owned())
         .spawn(move || {
             let _ = notify_rust::handle_action(id, |response: &notify_rust::ActionResponse| {
-                if matches!(
-                    response,
-                    notify_rust::ActionResponse::Closed(notify_rust::CloseReason::Dismissed)
-                ) {
-                    user_closed.store(true, Ordering::Release);
+                match response {
+                    notify_rust::ActionResponse::Custom(action_id) => {
+                        if let Some(cmd) = linux_action_to_command(action_id) {
+                            push_banner_command(cmd);
+                        }
+                    }
+                    notify_rust::ActionResponse::Closed(notify_rust::CloseReason::Dismissed) => {
+                        user_closed.store(true, Ordering::Release);
+                    }
+                    notify_rust::ActionResponse::Closed(_) => {}
                 }
             });
         });
@@ -376,13 +472,13 @@ impl OsNotifier {
         #[cfg(target_os = "macos")]
         {
             let accessible = format_notice_accessibility_label(summary, body);
-            macos_impl::show_banner(summary, body, &accessible, None, self.theme_mode())
+            macos_impl::show_banner(summary, body, &accessible, None, None, self.theme_mode())
         }
 
         #[cfg(windows)]
         {
             let accessible = format_notice_accessibility_label(summary, body);
-            windows_impl::show_banner(summary, body, &accessible, None, self.theme_mode())
+            windows_impl::show_banner(summary, body, &accessible, None, None, self.theme_mode())
         }
 
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -488,30 +584,209 @@ pub(crate) const fn compute_windows_banner_origin(
     banner_size: (i32, i32),
     margin: i32,
 ) -> (i32, i32) {
-    let (left, top, right, bottom) = work_area;
+    let (left, top, right, _bottom) = work_area;
     let min_x = left + margin;
-    let min_y = top + margin;
-    let x = right - banner_size.0 - margin;
-    let y = bottom - banner_size.1 - margin;
-    (
-        if x > min_x { x } else { min_x },
-        if y > min_y { y } else { min_y },
-    )
+    let x = left + (right - left - banner_size.0) / 2;
+    (if x > min_x { x } else { min_x }, top + margin)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerCommand {
+    Postpone,
+    Skip,
+    /// `None` pauses until the user resumes.
+    Pause {
+        minutes: Option<u64>,
+    },
+    Hold(bool),
+}
+
+static BANNER_COMMANDS: std::sync::Mutex<Vec<BannerCommand>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn push_banner_command(cmd: BannerCommand) {
+    BANNER_COMMANDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(cmd);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreBreakButtonLabels {
+    pub(crate) postpone: Option<String>,
+    pub(crate) skip: &'static str,
+    pub(crate) pause: &'static str,
+    pub(crate) pause_30m: &'static str,
+    pub(crate) pause_1h: &'static str,
+    pub(crate) pause_until_enabled: &'static str,
+}
+
+#[must_use]
+pub(crate) fn pre_break_button_labels(
+    locale: Locale,
+    postpone_secs: Option<u64>,
+) -> PreBreakButtonLabels {
+    let postpone = postpone_secs.map(|secs| {
+        let whole_minutes = secs >= 60 && secs % 60 == 0;
+        match (locale, whole_minutes) {
+            (Locale::Vi, true) => format!("Hoãn {} phút", secs / 60),
+            (Locale::Vi, false) => format!("Hoãn {secs} giây"),
+            (Locale::En, true) => format!("Postpone {} min", secs / 60),
+            (Locale::En, false) => format!("Postpone {secs} s"),
+        }
+    });
+    match locale {
+        Locale::Vi => PreBreakButtonLabels {
+            postpone,
+            skip: "Bỏ qua",
+            pause: "Tạm dừng",
+            pause_30m: "30 phút",
+            pause_1h: "1 giờ",
+            pause_until_enabled: "Đến khi bật lại",
+        },
+        Locale::En => PreBreakButtonLabels {
+            postpone,
+            skip: "Skip",
+            pause: "Pause",
+            pause_30m: "30 minutes",
+            pause_1h: "1 hour",
+            pause_until_enabled: "Until I resume",
+        },
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BannerActions {
+    pub(crate) controls: PreBreakControls,
+    pub(crate) held: bool,
+    pub(crate) labels: PreBreakButtonLabels,
+}
+
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) const BANNER_SLIDE_IN_SECS: f64 = 0.32;
+#[cfg(any(target_os = "macos", windows))]
+pub(crate) const BANNER_SLIDE_OUT_SECS: f64 = 0.22;
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) const BUTTON_ARM_DELAY_MS: u64 = 500;
+
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) const fn buttons_armed(ms_since_show: u64) -> bool {
+    ms_since_show >= 320 + BUTTON_ARM_DELAY_MS
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) const fn hover_wants_hold(
+    inside: bool,
+    menu_open: bool,
+    holds: bool,
+    closing: bool,
+) -> bool {
+    (inside || menu_open) && holds && !closing
+}
+
+/// The UI freezes the ring as soon as the pointer enters, before the scheduler answers.
+/// A held-to-unheld update means the scheduler ended the hold at the cap, and a falling
+/// countdown means it refused the hold, so the ring must drain again in both cases.
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) fn hover_freeze_ended(
+    held: bool,
+    was_held: bool,
+    freeze_remaining_secs: Option<u64>,
+    remaining_secs: u64,
+) -> bool {
+    !held && (was_held || freeze_remaining_secs.is_some_and(|secs| remaining_secs < secs))
+}
+
+/// Windows sends `WM_MOUSEMOVE` when a window slides under a still cursor, so a
+/// move counts only once the cursor leaves the spot it had when the banner appeared.
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn pointer_moved_since_show(parked: Option<(i32, i32)>, now: (i32, i32)) -> bool {
+    parked != Some(now)
+}
+
+/// A notice that turns into a countdown banner in place gets new buttons under a
+/// pointer that may already be clicking, so it must arm and track hover anew.
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) const fn banner_starts_fresh(was_visible: bool, mode_changed: bool) -> bool {
+    !was_visible || mode_changed
+}
+
+/// Points on the rounded card edge, clockwise from the top-center, covering the
+/// last `remaining` fraction of the perimeter so the stroke ends at the top-center.
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn border_progress_polyline(
+    w: f64,
+    h: f64,
+    radius: f64,
+    remaining: f64,
+) -> Vec<(f64, f64)> {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    const ARC_STEPS: usize = 12;
+
+    let remaining = remaining.clamp(0.0, 1.0);
+    if remaining <= 0.0 {
+        return Vec::new();
+    }
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    let mut path = vec![(w / 2.0, 0.0), (w - r, 0.0)];
+    let arc = |cx: f64, cy: f64, start: f64, path: &mut Vec<(f64, f64)>| {
+        for i in 1..=ARC_STEPS {
+            #[expect(clippy::cast_precision_loss, reason = "ARC_STEPS is tiny")]
+            let a = start + FRAC_PI_2 * (i as f64) / (ARC_STEPS as f64);
+            path.push((cx + r * a.cos(), cy + r * a.sin()));
+        }
+    };
+    arc(w - r, r, -FRAC_PI_2, &mut path);
+    path.push((w, h - r));
+    arc(w - r, h - r, 0.0, &mut path);
+    path.push((r, h));
+    arc(r, h - r, FRAC_PI_2, &mut path);
+    path.push((0.0, r));
+    arc(r, r, PI, &mut path);
+    path.push((w / 2.0, 0.0));
+
+    let seg_len = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let total: f64 = path.windows(2).map(|p| seg_len(p[0], p[1])).sum();
+    let mut skip = total * (1.0 - remaining);
+    let mut out = Vec::new();
+    for pair in path.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let len = seg_len(a, b);
+        if out.is_empty() {
+            if skip >= len {
+                skip -= len;
+                continue;
+            }
+            let t = if len > 0.0 { skip / len } else { 0.0 };
+            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+        out.push(b);
+    }
+    out
 }
 
 #[cfg(any(target_os = "macos", test))]
 #[must_use]
 pub(crate) fn compute_macos_banner_origin(
+    screen_frame: crate::tray::ScreenRect,
     visible_frame: crate::tray::ScreenRect,
     banner_size: (f64, f64),
 ) -> (f64, f64) {
     const SCREEN_MARGIN: f64 = 16.0;
 
+    // A side Dock shrinks `visibleFrame`, so the center comes from the full screen frame.
     let min_x = visible_frame.x + SCREEN_MARGIN;
     let max_x = (visible_frame.x + visible_frame.width - banner_size.0 - SCREEN_MARGIN).max(min_x);
+    let x = (screen_frame.x + (screen_frame.width - banner_size.0) / 2.0).clamp(min_x, max_x);
     let min_y = visible_frame.y + SCREEN_MARGIN;
     let max_y = (visible_frame.y + visible_frame.height - banner_size.1 - SCREEN_MARGIN).max(min_y);
-    (max_x.round(), max_y.round())
+    (x.round(), max_y.round())
 }
 
 impl OsNotifier {
@@ -521,6 +796,8 @@ impl OsNotifier {
         title: &str,
         warning_secs: u64,
         total_secs: u64,
+        controls: PreBreakControls,
+        held: bool,
     ) -> Result<(), PlatformError> {
         if !self.enabled {
             return Ok(());
@@ -536,11 +813,17 @@ impl OsNotifier {
         {
             let (banner_title, body, accessible) =
                 format_pre_break_banner_copy_localized(break_type, title, locale);
+            let actions = BannerActions {
+                controls,
+                held,
+                labels: pre_break_button_labels(locale, controls.postpone_secs),
+            };
             macos_impl::show_banner(
                 &banner_title,
                 &body,
                 &accessible,
                 Some(countdown),
+                Some(&actions),
                 self.theme_mode(),
             )
         }
@@ -549,27 +832,39 @@ impl OsNotifier {
         {
             let (banner_title, body, accessible) =
                 format_pre_break_banner_copy_localized(break_type, title, locale);
+            let actions = BannerActions {
+                controls,
+                held,
+                labels: pre_break_button_labels(locale, controls.postpone_secs),
+            };
             windows_impl::show_banner(
                 &banner_title,
                 &body,
                 &accessible,
                 Some(countdown),
+                Some(&actions),
                 self.theme_mode(),
             )
         }
 
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            let _ = held;
             let (summary, body) =
                 format_pre_break_notification_localized(break_type, title, warning_secs, locale);
             let timeout_ms = u32::try_from(warning_secs.saturating_mul(1000)).unwrap_or(u32::MAX);
             let progress_pct = countdown.progress_percent();
+            let actions = linux_notification_actions(locale, controls);
 
             {
                 let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(active) = guard.as_mut() {
                     if active.user_closed.load(Ordering::Acquire) {
                         return Ok(());
+                    }
+                    active.handle.actions.clear();
+                    for (id, label) in &actions {
+                        active.handle.action(id, label);
                     }
                     active
                         .handle
@@ -597,6 +892,9 @@ impl OsNotifier {
                 .body(&body)
                 .hint(Hint::CustomInt("value".to_owned(), progress_pct))
                 .timeout(Timeout::Milliseconds(timeout_ms));
+            for (id, label) in &actions {
+                notification.action(id, label);
+            }
             let handle = notification
                 .show()
                 .map_err(|err| PlatformError::Unavailable(err.to_string()))?;
@@ -612,6 +910,19 @@ impl OsNotifier {
             drop(guard);
             Ok(())
         }
+    }
+
+    #[must_use]
+    pub fn take_commands(&self) -> Vec<BannerCommand> {
+        #[cfg(target_os = "macos")]
+        macos_impl::reconcile_hover();
+        #[cfg(windows)]
+        windows_impl::reconcile_hover();
+        std::mem::take(
+            &mut *BANNER_COMMANDS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     pub fn dismiss(&self) -> Result<(), PlatformError> {
@@ -646,11 +957,12 @@ impl OsNotifier {
     reason = "Non-activating AppKit NSPanel banner for in-place pre-break countdown"
 )]
 mod macos_impl {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Instant;
 
+    use block2::RcBlock;
     use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::AnyObject;
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
@@ -658,24 +970,26 @@ mod macos_impl {
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
         NSBackingStoreType, NSColor, NSEvent, NSFont, NSFontWeightBold, NSFontWeightRegular,
         NSFontWeightSemibold, NSImage, NSImageView, NSLineBreakMode, NSPanel, NSResponder,
-        NSScreen, NSStatusWindowLevel, NSTextField, NSView, NSWindowAnimationBehavior,
-        NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+        NSScreen, NSStatusWindowLevel, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
+        NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
-    use objc2_core_graphics::{CGMutablePath, CGPath};
+    use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
     use objc2_foundation::{
         NSData, NSNumber, NSObject, NSPoint, NSRect, NSSize, NSString, ns_string,
     };
     use objc2_quartz_core::{
-        CAAnimation, CABasicAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction,
-        kCACornerCurveContinuous, kCAMediaTimingFunctionLinear,
+        CAAnimation, CABasicAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer,
+        CATransaction, kCACornerCurveContinuous, kCALineCapRound, kCAMediaTimingFunctionLinear,
     };
     use sye_core::{PlatformError, ThemeMode};
 
     use super::banner_layout as layout;
     use super::{
-        BannerPalette, COZY_EASE_OUT, COZY_ENTER_DURATION_SECS, COZY_FAST_DURATION_SECS,
-        PreBreakCountdown, ProgressTimeline, compute_macos_banner_origin, resolve_dark_mode,
+        BANNER_SLIDE_IN_SECS, BANNER_SLIDE_OUT_SECS, BannerActions, BannerCommand, BannerPalette,
+        COZY_EASE_OUT, COZY_FAST_DURATION_SECS, PreBreakCountdown, ProgressTimeline,
+        banner_starts_fresh, buttons_armed, compute_macos_banner_origin, hover_freeze_ended,
+        hover_wants_hold, push_banner_command, resolve_dark_mode,
     };
     use crate::theme_reveal::{quiet_ca, system_prefers_dark};
     use crate::tray::{ScreenRect, ns_rect_to_screen_rect};
@@ -698,9 +1012,15 @@ mod macos_impl {
     const BADGE_WIDTH: f64 = layout::BADGE_WIDTH as f64;
     const BADGE_HEIGHT: f64 = layout::BADGE_HEIGHT as f64;
     const BADGE_GAP: f64 = layout::BADGE_GAP as f64;
-    const PROGRESS_H: f64 = layout::PROGRESS_H as f64;
-    const PROGRESS_GAP: f64 = layout::PROGRESS_GAP as f64;
-    const PROGRESS_TRACK_WIDTH: f64 = BANNER_WIDTH - PAD_X * 2.0;
+    const INNER_WIDTH: f64 = BANNER_WIDTH - PAD_X * 2.0;
+    const BUTTON_HEIGHT: f64 = 32.0;
+    const BUTTON_RADIUS: f64 = 8.0;
+    const BUTTON_GAP: f64 = 8.0;
+    const MENU_GAP: f64 = 8.0;
+    const ROW_GAP: f64 = 12.0;
+    const RING_WIDTH: f64 = 3.0;
+    const SLIDE_OFFSET: f64 = 24.0;
+    const COZY_EASE_IN: (f32, f32, f32, f32) = (0.4, 0.0, 1.0, 1.0);
     const FULL_TEXT_WIDTH: f64 = BANNER_WIDTH - TEXT_X - PAD_X;
     const COUNTDOWN_TEXT_WIDTH: f64 = BANNER_WIDTH - TEXT_X - PAD_X - BADGE_GAP - BADGE_WIDTH;
     const MAX_FIT_HEIGHT: f64 = 10_000.0;
@@ -735,10 +1055,10 @@ mod macos_impl {
         // SAFETY: `NSColor.CGColor` returns a valid `CGColorRef` for the color's lifetime,
         // and `CALayer` retains assigned color properties.
         unsafe {
-            let bg_cg: *const AnyObject = msg_send![bg, CGColor];
+            let bg_cg: *const CGColor = msg_send![bg, CGColor];
             let (): () = msg_send![layer, setBackgroundColor: bg_cg];
             if let Some(border_color) = border {
-                let border_cg: *const AnyObject = msg_send![border_color, CGColor];
+                let border_cg: *const CGColor = msg_send![border_color, CGColor];
                 let (): () = msg_send![layer, setBorderColor: border_cg];
                 layer.setBorderWidth(1.0);
             } else {
@@ -757,7 +1077,7 @@ mod macos_impl {
         if let Some(layer) = view.layer() {
             // SAFETY: null `CGColorRef` clears the layer background so transparent areas stay clear.
             unsafe {
-                let clear_cg: *const AnyObject = ptr::null();
+                let clear_cg: *const CGColor = ptr::null();
                 let (): () = msg_send![&*layer, setBackgroundColor: clear_cg];
             }
         }
@@ -767,9 +1087,9 @@ mod macos_impl {
         if let Some(layer) = view.layer() {
             // SAFETY: null background keeps the masked layer clear while `CALayer` retains `borderColor`.
             unsafe {
-                let clear_cg: *const AnyObject = ptr::null();
+                let clear_cg: *const CGColor = ptr::null();
                 let (): () = msg_send![&*layer, setBackgroundColor: clear_cg];
-                let border_cg: *const AnyObject = msg_send![border, CGColor];
+                let border_cg: *const CGColor = msg_send![border, CGColor];
                 let (): () = msg_send![&*layer, setBorderColor: border_cg];
                 layer.setBorderWidth(1.0);
             }
@@ -780,7 +1100,7 @@ mod macos_impl {
         if let Some(layer) = view.layer() {
             // SAFETY: `NSColor.CGColor` returns a valid `CGColorRef` retained by `CALayer`.
             unsafe {
-                let shadow_cg: *const AnyObject = msg_send![shadow, CGColor];
+                let shadow_cg: *const CGColor = msg_send![shadow, CGColor];
                 let (): () = msg_send![&*layer, setShadowColor: shadow_cg];
             }
             layer.setShadowOpacity(1.0);
@@ -811,6 +1131,90 @@ mod macos_impl {
         layer.setShadowPath(Some(shadow_path));
     }
 
+    #[derive(Debug, Clone, Copy)]
+    enum Hit {
+        Command(BannerCommand),
+        TogglePauseMenu,
+    }
+
+    thread_local! {
+        static HITS: RefCell<Vec<(NSRect, Hit)>> = const { RefCell::new(Vec::new()) };
+        static HOVER_HOLDS: Cell<bool> = const { Cell::new(false) };
+        static COUNTDOWN_MODE: Cell<bool> = const { Cell::new(false) };
+        static SHOWN_AT: Cell<Option<Instant>> = const { Cell::new(None) };
+        static CLOSE_GENERATION: Cell<u64> = const { Cell::new(0) };
+        static HOVER_SENT: Cell<bool> = const { Cell::new(false) };
+        static POINTER_SEEN: Cell<bool> = const { Cell::new(false) };
+        static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    // Tracking-area enter/exit pairs drop or reorder on fast pointer moves, so the hold follows
+    // the real pointer position instead of the event kind.
+    fn pointer_inside(view: &NSView) -> bool {
+        let Some(window) = view.window() else {
+            return false;
+        };
+        let rect = window.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
+        rect_contains(rect, NSEvent::mouseLocation())
+    }
+
+    fn sync_hover_hold(inside: bool, closing: bool) -> Option<bool> {
+        let want = hover_wants_hold(
+            inside,
+            MENU_OPEN.with(Cell::get),
+            HOVER_HOLDS.with(Cell::get),
+            closing,
+        );
+        if HOVER_SENT.with(Cell::get) == want {
+            return None;
+        }
+        HOVER_SENT.with(|c| c.set(want));
+        push_banner_command(BannerCommand::Hold(want));
+        Some(want)
+    }
+
+    // The scheduler sends no updates while held, so a dropped exit event would keep the hold
+    // until the cap. The daemon calls this on every loop pass to repair it.
+    pub(super) fn reconcile_hover() {
+        if !(POINTER_SEEN.with(Cell::get) || HOVER_SENT.with(Cell::get)) {
+            return;
+        }
+        BANNER.with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut()
+                && let Some(banner) = slot.as_mut()
+                && let Some(want) =
+                    sync_hover_hold(pointer_inside(&banner.click_shield), banner.closing)
+            {
+                banner.set_pointer_hold(want);
+            }
+        });
+    }
+
+    fn on_pointer_event(view: &NSView) {
+        POINTER_SEEN.with(|c| c.set(true));
+        BANNER.with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut()
+                && let Some(banner) = slot.as_mut()
+                && let Some(want) = sync_hover_hold(pointer_inside(view), banner.closing)
+            {
+                banner.set_pointer_hold(want);
+            }
+        });
+    }
+
+    fn rect_contains(rect: NSRect, point: NSPoint) -> bool {
+        point.x >= rect.origin.x
+            && point.x <= rect.origin.x + rect.size.width
+            && point.y >= rect.origin.y
+            && point.y <= rect.origin.y + rect.size.height
+    }
+
+    fn armed() -> bool {
+        SHOWN_AT.with(Cell::get).is_some_and(|at| {
+            buttons_armed(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
+        })
+    }
+
     define_class!(
         #[unsafe(super(NSView, NSResponder, NSObject))]
         #[thread_kind = MainThreadOnly]
@@ -824,14 +1228,105 @@ mod macos_impl {
             }
 
             #[unsafe(method(mouseDown:))]
-            fn mouse_down(&self, _event: &NSEvent) {
-                USER_DISMISSED.store(true, Ordering::Release);
-                if let Some(window) = self.window() {
-                    window.orderOut(None);
+            fn mouse_down(&self, event: &NSEvent) {
+                if !COUNTDOWN_MODE.with(Cell::get) {
+                    USER_DISMISSED.store(true, Ordering::Release);
+                    if let Some(window) = self.window() {
+                        window.orderOut(None);
+                    }
+                    return;
                 }
+                let point = self.convertPoint_fromView(event.locationInWindow(), None);
+                let hit = HITS.with(|hits| {
+                    hits.borrow()
+                        .iter()
+                        .find(|(rect, _)| rect_contains(*rect, point))
+                        .map(|(_, hit)| *hit)
+                });
+                if !armed() {
+                    return;
+                }
+                match hit {
+                    Some(Hit::Command(cmd)) => push_banner_command(cmd),
+                    Some(Hit::TogglePauseMenu) => toggle_pause_menu(),
+                    None => {}
+                }
+            }
+
+            #[unsafe(method(mouseEntered:))]
+            fn mouse_entered(&self, _event: &NSEvent) {
+                on_pointer_event(self);
+            }
+
+            #[unsafe(method(mouseExited:))]
+            fn mouse_exited(&self, _event: &NSEvent) {
+                on_pointer_event(self);
+            }
+
+            #[unsafe(method(mouseMoved:))]
+            fn mouse_moved(&self, _event: &NSEvent) {
+                on_pointer_event(self);
             }
         }
     );
+
+    struct BannerButton {
+        view: Retained<NSView>,
+        label: Retained<NSTextField>,
+    }
+
+    impl BannerButton {
+        fn new(mtm: MainThreadMarker, parent: &NSView, font: &NSFont) -> Self {
+            let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+            view.setWantsLayer(true);
+            if let Some(layer) = view.layer() {
+                layer.setCornerRadius(BUTTON_RADIUS);
+                layer.setMasksToBounds(true);
+            }
+            let label = NSTextField::labelWithString(&NSString::new(), mtm);
+            label.setFont(Some(font));
+            label.setMaximumNumberOfLines(1);
+            label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+            view.addSubview(&label);
+            view.setHidden(true);
+            parent.addSubview(&view);
+            Self { view, label }
+        }
+
+        fn place(&self, frame: NSRect, text: &str, primary: bool, palette: BannerPalette) {
+            let (bg, border, fg) = if primary {
+                (
+                    srgb_color(palette.urgent_bg),
+                    srgb_color(palette.urgent_border),
+                    srgb_color(palette.urgent_text),
+                )
+            } else {
+                (
+                    srgb_color(palette.surface),
+                    srgb_color(palette.border),
+                    srgb_color(palette.title),
+                )
+            };
+            quiet_ca(|| set_view_colors(&self.view, &bg, Some(&border)));
+            self.label.setTextColor(Some(&fg));
+            self.label.setStringValue(&NSString::from_str(text));
+            self.view.setFrame(frame);
+            let max_w = (frame.size.width - 8.0).max(0.0);
+            let fit = self
+                .label
+                .sizeThatFits(NSSize::new(max_w, frame.size.height));
+            let w = fit.width.ceil().min(max_w);
+            let h = fit.height.ceil().min(frame.size.height);
+            self.label.setFrame(NSRect::new(
+                NSPoint::new(
+                    ((frame.size.width - w) * 0.5).round(),
+                    ((frame.size.height - h) * 0.5).round(),
+                ),
+                NSSize::new(w, h),
+            ));
+            self.view.setHidden(false);
+        }
+    }
 
     struct PreBreakBanner {
         panel: Retained<NSPanel>,
@@ -843,16 +1338,27 @@ mod macos_impl {
         body_label: Retained<NSTextField>,
         badge_view: Retained<NSView>,
         badge_label: Retained<NSTextField>,
-        progress_track: Retained<NSView>,
-        progress_fill_layer: Retained<CALayer>,
+        ring_layer: Retained<CAShapeLayer>,
+        buttons: [BannerButton; 3],
+        menu_items: [BannerButton; 3],
         click_shield: Retained<BannerClickView>,
         card_size: NSSize,
         last_summary: String,
         last_body: String,
+        last_accessible: String,
         last_has_countdown: bool,
+        last_countdown: Option<PreBreakCountdown>,
+        last_actions: Option<BannerActions>,
+        last_theme_mode: ThemeMode,
         last_dark: Option<bool>,
         last_urgent: Option<bool>,
+        last_held: bool,
+        ring_frozen: bool,
+        freeze_remaining_secs: Option<u64>,
         last_reduce_motion: bool,
+        menu_open: bool,
+        layout_dirty: bool,
+        closing: bool,
         timeline: Option<ProgressTimeline>,
     }
 
@@ -938,11 +1444,12 @@ mod macos_impl {
             });
 
             // SAFETY: AppKit font weight constants are immutable static values.
-            let (title_font, body_font, badge_font) = unsafe {
+            let (title_font, body_font, badge_font, button_font) = unsafe {
                 (
                     NSFont::monospacedDigitSystemFontOfSize_weight(14.0, NSFontWeightSemibold),
                     NSFont::systemFontOfSize_weight(12.0, NSFontWeightRegular),
                     NSFont::monospacedDigitSystemFontOfSize_weight(14.0, NSFontWeightBold),
+                    NSFont::systemFontOfSize_weight(12.0, NSFontWeightSemibold),
                 )
             };
 
@@ -978,33 +1485,52 @@ mod macos_impl {
             badge_view.addSubview(&badge_label);
             card_view.addSubview(&badge_view);
 
-            let progress_rect = NSRect::new(
-                NSPoint::new(PAD_X, PAD_Y),
-                NSSize::new(PROGRESS_TRACK_WIDTH, PROGRESS_H),
-            );
-            let progress_track = NSView::initWithFrame(NSView::alloc(mtm), progress_rect);
-            progress_track.setWantsLayer(true);
-            let progress_fill_layer = CALayer::new();
+            let buttons = [
+                BannerButton::new(mtm, &card_view, &button_font),
+                BannerButton::new(mtm, &card_view, &button_font),
+                BannerButton::new(mtm, &card_view, &button_font),
+            ];
+            let menu_items = [
+                BannerButton::new(mtm, &card_view, &button_font),
+                BannerButton::new(mtm, &card_view, &button_font),
+                BannerButton::new(mtm, &card_view, &button_font),
+            ];
+
+            let ring_layer = CAShapeLayer::new();
             quiet_ca(|| {
-                progress_fill_layer.setAnchorPoint(CGPoint::new(0.0, 0.5));
-                progress_fill_layer.setPosition(CGPoint::new(0.0, PROGRESS_H * 0.5));
-                progress_fill_layer.setBounds(CGRect::new(
-                    CGPoint::new(0.0, 0.0),
-                    CGSize::new(0.0, PROGRESS_H),
-                ));
-                progress_fill_layer.setCornerRadius(PROGRESS_H * 0.5);
-                if let Some(track_layer) = progress_track.layer() {
-                    track_layer.setCornerRadius(PROGRESS_H * 0.5);
-                    track_layer.setMasksToBounds(true);
-                    track_layer.addSublayer(&progress_fill_layer);
+                ring_layer.setLineWidth(RING_WIDTH);
+                // SAFETY: `kCALineCapRound` is an immutable QuartzCore constant.
+                ring_layer.setLineCap(unsafe { kCALineCapRound });
+                // SAFETY: a null `CGColorRef` disables the shape fill.
+                unsafe {
+                    let clear_cg: *const CGColor = ptr::null();
+                    let (): () = msg_send![&*ring_layer, setFillColor: clear_cg];
+                }
+                ring_layer.setStrokeStart(1.0);
+                if let Some(card_layer) = card_view.layer() {
+                    card_layer.addSublayer(&ring_layer);
                 }
             });
-            card_view.addSubview(&progress_track);
 
             // SAFETY: `BannerClickView` inherits `-[NSView initWithFrame:]` with no custom ivars.
             let click_shield: Retained<BannerClickView> =
                 unsafe { msg_send![BannerClickView::alloc(mtm), initWithFrame: initial_card_rect] };
             card_view.addSubview(&click_shield);
+            // SAFETY: `click_shield` outlives the tracking area it owns; `InVisibleRect` keeps the
+            // area in sync with the view bounds.
+            unsafe {
+                let area = NSTrackingArea::initWithRect_options_owner_userInfo(
+                    NSTrackingArea::alloc(),
+                    NSRect::ZERO,
+                    NSTrackingAreaOptions::MouseEnteredAndExited
+                        | NSTrackingAreaOptions::MouseMoved
+                        | NSTrackingAreaOptions::ActiveAlways
+                        | NSTrackingAreaOptions::InVisibleRect,
+                    Some(&click_shield),
+                    None,
+                );
+                click_shield.addTrackingArea(&area);
+            }
 
             Self {
                 panel,
@@ -1016,16 +1542,27 @@ mod macos_impl {
                 body_label,
                 badge_view,
                 badge_label,
-                progress_track,
-                progress_fill_layer,
+                ring_layer,
+                buttons,
+                menu_items,
                 click_shield,
                 card_size: initial_card_size,
                 last_summary: String::new(),
                 last_body: String::new(),
+                last_accessible: String::new(),
                 last_has_countdown: false,
+                last_countdown: None,
+                last_actions: None,
+                last_theme_mode: ThemeMode::System,
                 last_dark: None,
                 last_urgent: None,
+                last_held: false,
+                ring_frozen: false,
+                freeze_remaining_secs: None,
                 last_reduce_motion: false,
+                menu_open: false,
+                layout_dirty: false,
+                closing: false,
                 timeline: None,
             }
         }
@@ -1051,8 +1588,6 @@ mod macos_impl {
             };
             let title = srgb_color(palette.title);
             let body = srgb_color(palette.body);
-            let track = srgb_color(palette.track);
-            let fill = srgb_color(palette.fill);
 
             self.title_label.setTextColor(Some(&title));
             self.body_label.setTextColor(Some(&body));
@@ -1061,73 +1596,235 @@ mod macos_impl {
                 set_view_colors(&self.shadow_view, &surface, None);
                 set_view_shadow(&self.shadow_view, &shadow);
                 set_view_border_only(&self.card_view, &border);
-                set_view_colors(&self.progress_track, &track, None);
-                set_ca_layer_colors(&self.progress_fill_layer, &fill, None);
             });
         }
 
-        fn start_progress_drain(&self, start_width: f64, duration_secs: f64) {
-            let key = ns_string!("cozyProgressDrain");
-            self.progress_fill_layer.removeAnimationForKey(key);
+        fn set_ring_color(&self, color: &NSColor) {
+            // SAFETY: `NSColor.CGColor` returns a valid `CGColorRef` retained by `CAShapeLayer`.
+            unsafe {
+                let cg: *const CGColor = msg_send![color, CGColor];
+                let (): () = msg_send![&*self.ring_layer, setStrokeColor: cg];
+            }
+        }
 
-            if start_width <= 0.0 || duration_secs <= 0.0 {
-                quiet_ca(|| {
-                    self.progress_fill_layer.setBounds(CGRect::new(
-                        CGPoint::new(0.0, 0.0),
-                        CGSize::new(0.0, PROGRESS_H),
-                    ));
-                });
+        fn set_ring_path(&self, size: NSSize) {
+            let inset = RING_WIDTH * 0.5;
+            let (left, bottom) = (inset, inset);
+            let (right, top) = (size.width - inset, size.height - inset);
+            let r = (CORNER_RADIUS - inset).max(0.0);
+            let mid_x = size.width * 0.5;
+            let path = CGMutablePath::new();
+            // SAFETY: a null transform means the identity transform. The path runs clockwise on
+            // screen from the top-center so `strokeStart` drains toward that point.
+            unsafe {
+                let t = ptr::null();
+                CGMutablePath::move_to_point(Some(&path), t, mid_x, top);
+                CGMutablePath::add_arc_to_point(Some(&path), t, right, top, right, top - r, r);
+                CGMutablePath::add_arc_to_point(
+                    Some(&path),
+                    t,
+                    right,
+                    bottom,
+                    right - r,
+                    bottom,
+                    r,
+                );
+                CGMutablePath::add_arc_to_point(Some(&path), t, left, bottom, left, bottom + r, r);
+                CGMutablePath::add_arc_to_point(Some(&path), t, left, top, left + r, top, r);
+                CGMutablePath::add_line_to_point(Some(&path), t, mid_x, top);
+            }
+            let cg_path: &CGPath = &path;
+            quiet_ca(|| {
+                self.ring_layer
+                    .setFrame(CGRect::new(CGPoint::new(0.0, 0.0), size));
+                self.ring_layer.setPath(Some(cg_path));
+            });
+        }
+
+        fn set_ring_static(&self, remaining_ratio: f64) {
+            self.ring_layer
+                .removeAnimationForKey(ns_string!("cozyRingDrain"));
+            quiet_ca(|| {
+                self.ring_layer
+                    .setStrokeStart((1.0 - remaining_ratio).clamp(0.0, 1.0));
+            });
+        }
+
+        // Freeze and resume use the drawn position, not the whole-second countdown, so the ring
+        // does not jump by up to one second of progress on hover.
+        fn freeze_ring(&mut self) {
+            // SAFETY: `presentationLayer` of a `CAShapeLayer` is a `CAShapeLayer` or nil.
+            let shown: Option<Retained<CAShapeLayer>> =
+                unsafe { msg_send![&*self.ring_layer, presentationLayer] };
+            let start = shown.map_or_else(|| self.ring_layer.strokeStart(), |l| l.strokeStart());
+            self.ring_layer
+                .removeAnimationForKey(ns_string!("cozyRingDrain"));
+            quiet_ca(|| self.ring_layer.setStrokeStart(start));
+            self.timeline = None;
+            self.ring_frozen = true;
+        }
+
+        fn resume_ring(&mut self, countdown: PreBreakCountdown) {
+            let ratio = (1.0 - self.ring_layer.strokeStart()).clamp(0.0, 1.0);
+            let duration_secs = ratio * countdown.total_secs as f64;
+            self.start_ring_drain(ratio, duration_secs);
+            self.timeline = Some(ProgressTimeline {
+                started_at: Instant::now(),
+                start_ratio: ratio,
+                duration_secs,
+                total_secs: countdown.total_secs,
+                last_remaining_secs: countdown.remaining_secs,
+            });
+            self.ring_frozen = false;
+        }
+
+        fn set_pointer_hold(&mut self, hold: bool) {
+            if self.last_reduce_motion {
                 return;
             }
+            if hold {
+                self.freeze_remaining_secs = self.last_countdown.map(|c| c.remaining_secs);
+                if !self.ring_frozen {
+                    self.freeze_ring();
+                }
+            } else {
+                self.freeze_remaining_secs = None;
+                if self.ring_frozen
+                    && !self.last_held
+                    && let Some(countdown) = self.last_countdown
+                {
+                    self.resume_ring(countdown);
+                }
+            }
+        }
 
-            // Set the model layer to the final drained width before adding the explicit animation
-            // so the bar never snaps back when the animation completes.
-            quiet_ca(|| {
-                self.progress_fill_layer.setBounds(CGRect::new(
-                    CGPoint::new(0.0, 0.0),
-                    CGSize::new(0.0, PROGRESS_H),
-                ));
-            });
-
-            let animation =
-                CABasicAnimation::animationWithKeyPath(Some(ns_string!("bounds.size.width")));
+        fn start_ring_drain(&self, start_ratio: f64, duration_secs: f64) {
+            let key = ns_string!("cozyRingDrain");
+            self.ring_layer.removeAnimationForKey(key);
+            // Set the model value to the drained end before adding the explicit animation so the
+            // ring never snaps back when the animation completes.
+            quiet_ca(|| self.ring_layer.setStrokeStart(1.0));
+            if start_ratio <= 0.0 || duration_secs <= 0.0 {
+                return;
+            }
+            let animation = CABasicAnimation::animationWithKeyPath(Some(ns_string!("strokeStart")));
             animation.setDuration(duration_secs);
             // SAFETY: `kCAMediaTimingFunctionLinear` is an immutable QuartzCore constant.
             let linear =
                 CAMediaTimingFunction::functionWithName(unsafe { kCAMediaTimingFunctionLinear });
             animation.setTimingFunction(Some(&linear));
-            let from_num = NSNumber::numberWithDouble(start_width);
-            let to_num = NSNumber::numberWithDouble(0.0);
-            // SAFETY: `bounds.size.width` expects numeric `NSNumber` values.
+            let from_num = NSNumber::numberWithDouble((1.0 - start_ratio).clamp(0.0, 1.0));
+            let to_num = NSNumber::numberWithDouble(1.0);
+            // SAFETY: `strokeStart` expects numeric `NSNumber` values.
             unsafe {
                 animation.setFromValue(Some(from_num.as_ref()));
                 animation.setToValue(Some(to_num.as_ref()));
             }
             let ca_animation: &CAAnimation = &animation;
-            self.progress_fill_layer
-                .addAnimation_forKey(ca_animation, Some(key));
+            self.ring_layer.addAnimation_forKey(ca_animation, Some(key));
         }
 
-        fn play_entrance_animation(&self) {
+        fn add_number_animation(
+            layer: &CALayer,
+            key_path: &NSString,
+            key: &NSString,
+            from: f64,
+            to: f64,
+            duration_secs: f64,
+            timing: &CAMediaTimingFunction,
+        ) {
+            let animation = CABasicAnimation::animationWithKeyPath(Some(key_path));
+            animation.setDuration(duration_secs);
+            animation.setTimingFunction(Some(timing));
+            let from_num = NSNumber::numberWithDouble(from);
+            let to_num = NSNumber::numberWithDouble(to);
+            // SAFETY: `opacity` and `transform.translation.y` expect numeric `NSNumber` values.
+            unsafe {
+                animation.setFromValue(Some(from_num.as_ref()));
+                animation.setToValue(Some(to_num.as_ref()));
+            }
+            let ca_animation: &CAAnimation = &animation;
+            layer.addAnimation_forKey(ca_animation, Some(key));
+        }
+
+        fn play_entrance_animation(&self, reduce_motion: bool) {
             let Some(layer) = self.root_view.layer() else {
                 return;
             };
-            quiet_ca(|| {
-                layer.setOpacity(1.0);
-            });
-            let fade = CABasicAnimation::animationWithKeyPath(Some(ns_string!("opacity")));
-            fade.setDuration(COZY_ENTER_DURATION_SECS);
+            quiet_ca(|| layer.setOpacity(1.0));
             let timing = cozy_ease_out();
-            fade.setTimingFunction(Some(&timing));
-            let from_num = NSNumber::numberWithDouble(0.0);
-            let to_num = NSNumber::numberWithDouble(1.0);
-            // SAFETY: `opacity` expects numeric `NSNumber` values.
-            unsafe {
-                fade.setFromValue(Some(from_num.as_ref()));
-                fade.setToValue(Some(to_num.as_ref()));
+            Self::add_number_animation(
+                &layer,
+                ns_string!("opacity"),
+                ns_string!("cozyBannerEnter"),
+                0.0,
+                1.0,
+                BANNER_SLIDE_IN_SECS,
+                &timing,
+            );
+            if !reduce_motion {
+                Self::add_number_animation(
+                    &layer,
+                    ns_string!("transform.translation.y"),
+                    ns_string!("cozyBannerSlideIn"),
+                    SLIDE_OFFSET,
+                    0.0,
+                    BANNER_SLIDE_IN_SECS,
+                    &timing,
+                );
             }
-            let ca_animation: &CAAnimation = &fade;
-            layer.addAnimation_forKey(ca_animation, Some(ns_string!("cozyBannerEnter")));
+        }
+
+        fn play_exit_animation(&mut self, generation: u64) {
+            let Some(layer) = self.root_view.layer() else {
+                clear_banner_deferred(generation);
+                return;
+            };
+            self.closing = true;
+            self.panel.setIgnoresMouseEvents(true);
+            let (x1, y1, x2, y2) = COZY_EASE_IN;
+            let timing = CAMediaTimingFunction::functionWithControlPoints(x1, y1, x2, y2);
+            let completion = RcBlock::new(move || clear_banner_deferred(generation));
+            CATransaction::begin();
+            // SAFETY: `CATransaction` copies the completion block before `commit` returns.
+            unsafe {
+                CATransaction::setCompletionBlock(Some(&completion));
+            }
+            quiet_ca(|| layer.setOpacity(0.0));
+            Self::add_number_animation(
+                &layer,
+                ns_string!("opacity"),
+                ns_string!("cozyBannerExit"),
+                1.0,
+                0.0,
+                BANNER_SLIDE_OUT_SECS,
+                &timing,
+            );
+            if !system_reduce_motion() {
+                Self::add_number_animation(
+                    &layer,
+                    ns_string!("transform.translation.y"),
+                    ns_string!("cozyBannerSlideOut"),
+                    0.0,
+                    SLIDE_OFFSET,
+                    BANNER_SLIDE_OUT_SECS,
+                    &timing,
+                );
+            }
+            CATransaction::commit();
+        }
+
+        fn cancel_exit(&mut self) {
+            if !self.closing {
+                return;
+            }
+            self.closing = false;
+            CLOSE_GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
+            self.panel.setIgnoresMouseEvents(false);
+            if let Some(layer) = self.root_view.layer() {
+                layer.removeAllAnimations();
+                quiet_ca(|| layer.setOpacity(1.0));
+            }
         }
 
         fn animate_layer_color(
@@ -1144,18 +1841,23 @@ mod macos_impl {
             // SAFETY: `NSColor.CGColor` returns a valid toll-free bridged `CGColorRef` kept alive
             // by `from`/`to`; `CABasicAnimation` retains assigned `fromValue`/`toValue`.
             unsafe {
-                let from_cg: *const AnyObject = msg_send![from, CGColor];
-                let to_cg: *const AnyObject = msg_send![to, CGColor];
-                animation.setFromValue(from_cg.as_ref());
-                animation.setToValue(to_cg.as_ref());
+                let from_cg: *const CGColor = msg_send![from, CGColor];
+                let to_cg: *const CGColor = msg_send![to, CGColor];
+                animation.setFromValue(from_cg.cast::<AnyObject>().as_ref());
+                animation.setToValue(to_cg.cast::<AnyObject>().as_ref());
             }
             let ca_animation: &CAAnimation = &animation;
             layer.addAnimation_forKey(ca_animation, Some(anim_key));
         }
 
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "One call site passes layout state"
+        )]
         fn apply_countdown_style(
             &mut self,
             countdown: PreBreakCountdown,
+            held: bool,
             palette: BannerPalette,
             was_visible: bool,
             mode_changed: bool,
@@ -1197,8 +1899,18 @@ mod macos_impl {
             }
             self.last_urgent = Some(urgent);
             self.badge_label.setTextColor(Some(&badge_text));
+            let ring_color = srgb_color(if urgent {
+                palette.urgent_border
+            } else {
+                palette.fill
+            });
+            quiet_ca(|| self.set_ring_color(&ring_color));
 
-            let badge_str = countdown.badge_text();
+            let badge_str = if held {
+                format!("\u{23F8} {}", countdown.badge_text())
+            } else {
+                countdown.badge_text()
+            };
             self.badge_label
                 .setStringValue(&NSString::from_str(&badge_str));
             let fit = self
@@ -1214,17 +1926,29 @@ mod macos_impl {
                 NSSize::new(lbl_w, lbl_h),
             ));
 
+            if hover_freeze_ended(
+                held,
+                self.last_held,
+                self.freeze_remaining_secs,
+                countdown.remaining_secs,
+            ) {
+                self.freeze_remaining_secs = None;
+            }
+            self.last_held = held;
             if reduce_motion {
                 self.timeline = None;
-                self.progress_fill_layer
-                    .removeAnimationForKey(ns_string!("cozyProgressDrain"));
-                let fill_w = (PROGRESS_TRACK_WIDTH * countdown.progress_ratio()).round();
-                quiet_ca(|| {
-                    self.progress_fill_layer.setBounds(CGRect::new(
-                        CGPoint::new(0.0, 0.0),
-                        CGSize::new(fill_w, PROGRESS_H),
-                    ));
-                });
+                self.ring_frozen = false;
+                self.set_ring_static(countdown.progress_ratio());
+                return;
+            }
+            if held || self.freeze_remaining_secs.is_some() {
+                if !self.ring_frozen {
+                    self.freeze_ring();
+                }
+                return;
+            }
+            if self.ring_frozen {
+                self.resume_ring(countdown);
                 return;
             }
 
@@ -1237,28 +1961,109 @@ mod macos_impl {
                 force_restart,
             ) && let Some(timeline) = self.timeline
             {
-                let start_w = PROGRESS_TRACK_WIDTH * timeline.start_ratio;
-                self.start_progress_drain(start_w, timeline.duration_secs);
+                self.start_ring_drain(timeline.start_ratio, timeline.duration_secs);
             }
         }
 
+        fn layout_actions(&self, actions: Option<&BannerActions>, palette: BannerPalette) -> f64 {
+            for button in self.buttons.iter().chain(self.menu_items.iter()) {
+                button.view.setHidden(true);
+            }
+            let mut hits = Vec::new();
+            let Some(actions) = actions.filter(|a| a.controls.any()) else {
+                HITS.with(|h| *h.borrow_mut() = hits);
+                return 0.0;
+            };
+            let labels = &actions.labels;
+            let mut y = PAD_Y;
+            if self.menu_open && actions.controls.can_pause {
+                let items = [
+                    (labels.pause_30m, Some(30)),
+                    (labels.pause_1h, Some(60)),
+                    (labels.pause_until_enabled, None),
+                ];
+                let w = (INNER_WIDTH - BUTTON_GAP * 2.0) / 3.0;
+                for (idx, (text, minutes)) in items.into_iter().enumerate() {
+                    #[expect(clippy::cast_precision_loss, reason = "idx is at most 2")]
+                    let x = PAD_X + (w + BUTTON_GAP) * idx as f64;
+                    let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, BUTTON_HEIGHT));
+                    self.menu_items[idx].place(frame, text, false, palette);
+                    hits.push((frame, Hit::Command(BannerCommand::Pause { minutes })));
+                }
+                y += BUTTON_HEIGHT + MENU_GAP;
+            }
+
+            let pause_text = format!(
+                "{} {}",
+                labels.pause,
+                if self.menu_open {
+                    "\u{25B4}"
+                } else {
+                    "\u{25BE}"
+                }
+            );
+            let mut row: Vec<(String, bool, Hit)> = Vec::new();
+            if let Some(text) = &labels.postpone {
+                row.push((text.clone(), true, Hit::Command(BannerCommand::Postpone)));
+            }
+            if actions.controls.can_skip {
+                row.push((
+                    labels.skip.to_owned(),
+                    false,
+                    Hit::Command(BannerCommand::Skip),
+                ));
+            }
+            if actions.controls.can_pause {
+                row.push((pause_text, false, Hit::TogglePauseMenu));
+            }
+            #[expect(clippy::cast_precision_loss, reason = "at most 3 buttons")]
+            let count = row.len() as f64;
+            let w = (INNER_WIDTH - BUTTON_GAP * (count - 1.0)) / count;
+            for (idx, (text, primary, hit)) in row.into_iter().enumerate() {
+                #[expect(clippy::cast_precision_loss, reason = "idx is at most 2")]
+                let x = PAD_X + (w + BUTTON_GAP) * idx as f64;
+                let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, BUTTON_HEIGHT));
+                self.buttons[idx].place(frame, &text, primary, palette);
+                hits.push((frame, hit));
+            }
+            HITS.with(|h| *h.borrow_mut() = hits);
+            y + BUTTON_HEIGHT + ROW_GAP - PAD_Y
+        }
+
+        #[expect(
+            clippy::too_many_arguments,
+            reason = "Mirrors the public show_banner inputs"
+        )]
         fn show_or_update(
             &mut self,
             summary: &str,
             body: &str,
             accessible_label: &str,
             countdown: Option<PreBreakCountdown>,
+            actions: Option<&BannerActions>,
             theme_mode: ThemeMode,
             mtm: MainThreadMarker,
         ) -> Result<(), PlatformError> {
+            self.cancel_exit();
             let summary_changed = self.last_summary != summary;
             let body_changed = self.last_body != body;
             let has_countdown = countdown.is_some();
             let mode_changed = self.last_has_countdown != has_countdown;
+            let actions_changed = self.last_actions.as_ref() != actions;
             let was_visible = self.panel.isVisible();
             let dark = resolve_dark_mode(theme_mode, system_prefers_dark().unwrap_or(false));
             let reduce_motion = system_reduce_motion();
             let palette = BannerPalette::for_dark(dark);
+
+            COUNTDOWN_MODE.with(|c| c.set(has_countdown));
+            HOVER_HOLDS.with(|c| c.set(actions.is_some_and(|a| a.controls.any())));
+            if banner_starts_fresh(was_visible, mode_changed) {
+                HOVER_SENT.with(|c| c.set(false));
+                POINTER_SEEN.with(|c| c.set(false));
+                SHOWN_AT.with(|c| c.set(Some(Instant::now())));
+                self.ring_frozen = false;
+                self.freeze_remaining_secs = None;
+            }
 
             let theme_changed = self.last_dark != Some(dark);
             if theme_changed {
@@ -1279,11 +2084,24 @@ mod macos_impl {
                     let (): () = msg_send![&*self.card_view, setAccessibilityLabel: &*a11y];
                 }
             }
-            let visible = active_screen_visible_frame(mtm).ok_or_else(|| {
+            self.last_accessible.clear();
+            self.last_accessible.push_str(accessible_label);
+            self.last_countdown = countdown;
+            self.last_theme_mode = theme_mode;
+
+            let (screen_frame, visible) = active_screen_frames(mtm).ok_or_else(|| {
                 PlatformError::Unavailable("macOS display screen unavailable".to_owned())
             })?;
             let prev_frame = self.panel.frame();
-            let needs_layout = !was_visible || body_changed || mode_changed;
+            let needs_layout = !was_visible
+                || body_changed
+                || mode_changed
+                || actions_changed
+                || theme_changed
+                || std::mem::take(&mut self.layout_dirty);
+            if actions_changed {
+                self.last_actions = actions.cloned();
+            }
             if needs_layout {
                 self.last_has_countdown = has_countdown;
                 let text_width = if has_countdown {
@@ -1306,9 +2124,16 @@ mod macos_impl {
                     text_block_h
                         .max(ICON_SIZE)
                         .max(if has_countdown { BADGE_HEIGHT } else { 0.0 });
+                let actions_h = if has_countdown {
+                    self.layout_actions(actions, palette)
+                } else {
+                    self.layout_actions(None, palette)
+                };
                 let (banner_h, row_bottom) = if has_countdown {
-                    let h = (PAD_Y + row_h + PROGRESS_GAP + PROGRESS_H + PAD_Y).ceil();
-                    (h, PAD_Y + PROGRESS_H + PROGRESS_GAP)
+                    (
+                        (PAD_Y + actions_h + row_h + PAD_Y).ceil(),
+                        PAD_Y + actions_h,
+                    )
                 } else {
                     let h = (PAD_Y + row_h + PAD_Y).max(MIN_NOTICE_HEIGHT).ceil();
                     (h, (h - row_h) * 0.5)
@@ -1331,6 +2156,8 @@ mod macos_impl {
                     .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), card_size));
                 self.click_shield
                     .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), card_size));
+                self.set_ring_path(card_size);
+                quiet_ca(|| self.ring_layer.setHidden(!has_countdown));
                 if let Some(icon_view) = &self.icon_view {
                     let icon_y = (row_bottom + (row_h - ICON_SIZE) * 0.5).round();
                     icon_view.setFrame(NSRect::new(
@@ -1351,7 +2178,6 @@ mod macos_impl {
                 ));
 
                 self.badge_view.setHidden(!has_countdown);
-                self.progress_track.setHidden(!has_countdown);
                 if has_countdown {
                     let badge_x = BANNER_WIDTH - PAD_X - BADGE_WIDTH;
                     let badge_y = (row_bottom + (row_h - BADGE_HEIGHT) * 0.5).round();
@@ -1359,20 +2185,14 @@ mod macos_impl {
                         NSPoint::new(badge_x, badge_y),
                         NSSize::new(BADGE_WIDTH, BADGE_HEIGHT),
                     ));
-                    self.progress_track.setFrame(NSRect::new(
-                        NSPoint::new(PAD_X, PAD_Y),
-                        NSSize::new(PROGRESS_TRACK_WIDTH, PROGRESS_H),
-                    ));
-                    quiet_ca(|| {
-                        self.progress_fill_layer
-                            .setPosition(CGPoint::new(0.0, PROGRESS_H * 0.5));
-                    });
                 }
             }
 
             if let Some(cd) = countdown {
+                let held = actions.is_some_and(|a| a.held);
                 self.apply_countdown_style(
                     cd,
+                    held,
                     palette,
                     was_visible,
                     mode_changed,
@@ -1382,13 +2202,16 @@ mod macos_impl {
             } else {
                 self.timeline = None;
                 self.last_urgent = None;
-                self.progress_fill_layer
-                    .removeAnimationForKey(ns_string!("cozyProgressDrain"));
+                self.ring_layer
+                    .removeAnimationForKey(ns_string!("cozyRingDrain"));
             }
             self.last_reduce_motion = reduce_motion;
 
-            let (card_x, card_y) =
-                compute_macos_banner_origin(visible, (self.card_size.width, self.card_size.height));
+            let (card_x, card_y) = compute_macos_banner_origin(
+                screen_frame,
+                visible,
+                (self.card_size.width, self.card_size.height),
+            );
             let ox = card_x - SHADOW_PAD_X;
             let oy = card_y - SHADOW_PAD_BOTTOM;
             let panel_size = NSSize::new(
@@ -1403,18 +2226,61 @@ mod macos_impl {
             }
             if !was_visible {
                 self.panel.orderFrontRegardless();
-                if !reduce_motion {
-                    self.play_entrance_animation();
-                }
+                self.play_entrance_animation(reduce_motion);
             }
             Ok(())
+        }
+
+        fn relayout(&mut self, mtm: MainThreadMarker) {
+            self.layout_dirty = true;
+            let summary = self.last_summary.clone();
+            let body = self.last_body.clone();
+            let accessible = self.last_accessible.clone();
+            let actions = self.last_actions.clone();
+            let _ = self.show_or_update(
+                &summary,
+                &body,
+                &accessible,
+                self.last_countdown,
+                actions.as_ref(),
+                self.last_theme_mode,
+                mtm,
+            );
         }
     }
 
     impl Drop for PreBreakBanner {
         fn drop(&mut self) {
             self.panel.orderOut(None);
+            HITS.with(|h| h.borrow_mut().clear());
+            HOVER_HOLDS.with(|c| c.set(false));
+            HOVER_SENT.with(|c| c.set(false));
+            POINTER_SEEN.with(|c| c.set(false));
+            MENU_OPEN.with(|c| c.set(false));
+            COUNTDOWN_MODE.with(|c| c.set(false));
+            SHOWN_AT.with(|c| c.set(None));
         }
+    }
+
+    fn toggle_pause_menu() {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return;
+        };
+        autoreleasepool(|_| {
+            BANNER.with(|slot| {
+                if let Ok(mut guard) = slot.try_borrow_mut()
+                    && let Some(banner) = guard.as_mut()
+                {
+                    banner.menu_open = !banner.menu_open;
+                    MENU_OPEN.with(|c| c.set(banner.menu_open));
+                    let inside = pointer_inside(&banner.click_shield);
+                    if let Some(want) = sync_hover_hold(inside, banner.closing) {
+                        banner.set_pointer_hold(want);
+                    }
+                    banner.relayout(mtm);
+                }
+            });
+        });
     }
 
     fn clear_banner() {
@@ -1429,16 +2295,28 @@ mod macos_impl {
         }
     }
 
-    fn active_screen_visible_frame(mtm: MainThreadMarker) -> Option<ScreenRect> {
+    fn clear_banner_deferred(generation: u64) {
+        if CLOSE_GENERATION.with(Cell::get) == generation {
+            clear_banner();
+        }
+    }
+
+    fn active_screen_frames(mtm: MainThreadMarker) -> Option<(ScreenRect, ScreenRect)> {
         let cursor = NSEvent::mouseLocation();
+        let frames = |s: &NSScreen| {
+            (
+                ns_rect_to_screen_rect(s.frame()),
+                ns_rect_to_screen_rect(s.visibleFrame()),
+            )
+        };
         let screens = NSScreen::screens(mtm);
         for screen in &screens {
-            let full = ns_rect_to_screen_rect(screen.frame());
+            let (full, visible) = frames(&screen);
             if full.contains((cursor.x, cursor.y)) {
-                return Some(ns_rect_to_screen_rect(screen.visibleFrame()));
+                return Some((full, visible));
             }
         }
-        NSScreen::mainScreen(mtm).map(|s| ns_rect_to_screen_rect(s.visibleFrame()))
+        NSScreen::mainScreen(mtm).map(|s| frames(&s))
     }
 
     pub(super) fn show_banner(
@@ -1446,6 +2324,7 @@ mod macos_impl {
         body: &str,
         accessible_label: &str,
         countdown: Option<PreBreakCountdown>,
+        actions: Option<&BannerActions>,
         theme_mode: ThemeMode,
     ) -> Result<(), PlatformError> {
         if USER_DISMISSED.load(Ordering::Acquire) {
@@ -1463,14 +2342,50 @@ mod macos_impl {
                     PlatformError::Unavailable("macOS pre-break banner busy".to_owned())
                 })?;
                 let banner = guard.get_or_insert_with(|| PreBreakBanner::new(mtm));
-                banner.show_or_update(summary, body, accessible_label, countdown, theme_mode, mtm)
+                banner.show_or_update(
+                    summary,
+                    body,
+                    accessible_label,
+                    countdown,
+                    actions,
+                    theme_mode,
+                    mtm,
+                )
             })
         })
     }
 
     pub(super) fn dismiss() {
         USER_DISMISSED.store(false, Ordering::Release);
-        clear_banner();
+        if MainThreadMarker::new().is_none() {
+            return;
+        }
+        let animated = autoreleasepool(|_| {
+            BANNER.with(|slot| {
+                let Ok(mut guard) = slot.try_borrow_mut() else {
+                    return false;
+                };
+                let Some(banner) = guard.as_mut() else {
+                    return true;
+                };
+                if banner.closing {
+                    return true;
+                }
+                if !banner.panel.isVisible() {
+                    return false;
+                }
+                let generation = CLOSE_GENERATION.with(|g| {
+                    let next = g.get().wrapping_add(1);
+                    g.set(next);
+                    next
+                });
+                banner.play_exit_animation(generation);
+                true
+            })
+        });
+        if !animated {
+            clear_banner();
+        }
     }
 }
 
@@ -1497,38 +2412,47 @@ mod windows_impl {
         DWMWCP_ROUND, DwmSetWindowAttribute,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
-        CreatePen, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL,
-        DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
-        DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetStockObject,
-        GetTextMetricsW, HDC, HFONT, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-        MonitorFromPoint, NULL_BRUSH, PAINTSTRUCT, PS_INSIDEFRAME, PS_SOLID, Rectangle, ReleaseDC,
-        RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, SetViewportOrgEx, TEXTMETRICW,
-        TRANSPARENT,
+        BS_SOLID, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+        CreateFontIndirectW, CreatePen, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER,
+        DT_EDITCONTROL, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+        DeleteDC, DeleteObject, DrawTextW, EndPaint, ExtCreatePen, FillRect, GetDC,
+        GetMonitorInfoW, GetStockObject, GetTextMetricsW, HDC, HFONT, InvalidateRect, LOGBRUSH,
+        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, NULL_BRUSH, PAINTSTRUCT,
+        PS_ENDCAP_ROUND, PS_GEOMETRIC, PS_INSIDEFRAME, PS_JOIN_ROUND, PS_SOLID, Polyline,
+        Rectangle, ReleaseDC, RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
+        TEXTMETRICW, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
         MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext, SystemParametersInfoForDpi,
     };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CS_DROPSHADOW, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
-        DrawIconEx, GCL_STYLE, GetClientRect, GetCursorPos, HICON, HWND_TOPMOST, IDC_ARROW,
-        IMAGE_ICON, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW,
-        MA_NOACTIVATE, NONCLIENTMETRICSW, RegisterClassExW, SPI_GETCLIENTAREAANIMATION,
-        SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetClassLongPtrW,
-        SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, WM_ERASEBKGND,
-        WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        DrawIconEx, GCL_STYLE, GetClientRect, GetCursorPos, GetWindowRect, HICON, HWND_TOPMOST,
+        IDC_ARROW, IMAGE_ICON, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LWA_ALPHA, LoadCursorW,
+        LoadImageW, MA_NOACTIVATE, NONCLIENTMETRICSW, RegisterClassExW, SPI_GETCLIENTAREAANIMATION,
+        SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, SetClassLongPtrW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
+        SetWindowTextW, ShowWindow, SystemParametersInfoW, WM_ERASEBKGND, WM_LBUTTONDOWN,
+        WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     use super::banner_layout::{
         BADGE_GAP, BADGE_HEIGHT, BADGE_WIDTH, BANNER_WIDTH, ICON_SIZE, LINE_GAP, MIN_NOTICE_HEIGHT,
-        PAD_X, PAD_Y, PROGRESS_GAP, PROGRESS_H, TEXT_X,
+        PAD_X, PAD_Y, TEXT_X,
     };
     use super::{
-        BannerPalette, PreBreakCountdown, ProgressTimeline, compute_windows_banner_origin,
+        BANNER_SLIDE_IN_SECS, BANNER_SLIDE_OUT_SECS, BannerActions, BannerCommand, BannerPalette,
+        PreBreakCountdown, ProgressTimeline, banner_starts_fresh, border_progress_polyline,
+        buttons_armed, compute_windows_banner_origin, cozy_ease_in_t, cozy_ease_out_t,
+        hover_freeze_ended, hover_wants_hold, pointer_moved_since_show, push_banner_command,
         resolve_dark_mode, rgb_to_bgr,
     };
     use crate::console::encode_wide_nul as wide_z;
@@ -1541,6 +2465,14 @@ mod windows_impl {
     const BODY_MAX_LINES: i32 = 2;
     const TITLE_FONT_WEIGHT: i32 = 600;
     const BADGE_FONT_WEIGHT: i32 = 700;
+    const BUTTON_HEIGHT: i32 = 32;
+    const BUTTON_RADIUS: i32 = 8;
+    const BUTTON_GAP: i32 = 8;
+    const MENU_GAP: i32 = 8;
+    const ROW_GAP: i32 = 12;
+    const RING_WIDTH: i32 = 3;
+    const DWM_CORNER_RADIUS: i32 = 8;
+    const SLIDE_OFFSET: i32 = 24;
     const PROGRESS_TIMER_ID: usize = 1;
     const PROGRESS_FRAME_MS: u32 = 16;
     const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -1552,8 +2484,10 @@ mod windows_impl {
         border: COLORREF,
         title: COLORREF,
         body: COLORREF,
-        track: COLORREF,
         fill: COLORREF,
+        urgent_bg: COLORREF,
+        urgent_border: COLORREF,
+        urgent_text: COLORREF,
     }
 
     impl WinPalette {
@@ -1563,10 +2497,38 @@ mod windows_impl {
                 border: rgb_to_bgr(palette.border),
                 title: rgb_to_bgr(palette.title),
                 body: rgb_to_bgr(palette.body),
-                track: rgb_to_bgr(palette.track),
                 fill: rgb_to_bgr(palette.fill),
+                urgent_bg: rgb_to_bgr(palette.urgent_bg),
+                urgent_border: rgb_to_bgr(palette.urgent_border),
+                urgent_text: rgb_to_bgr(palette.urgent_text),
             }
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Hit {
+        Command(BannerCommand),
+        TogglePauseMenu,
+    }
+
+    struct ButtonSlot {
+        rect: RECT,
+        label: Vec<u16>,
+        primary: bool,
+        hit: Hit,
+    }
+
+    #[derive(Clone, Copy)]
+    enum SlideState {
+        Idle,
+        Entering {
+            started_at: Instant,
+            reduce_motion: bool,
+        },
+        Exiting {
+            started_at: Instant,
+            reduce_motion: bool,
+        },
     }
 
     static USER_DISMISSED: AtomicBool = AtomicBool::new(false);
@@ -1581,6 +2543,10 @@ mod windows_impl {
 
     const fn scale(value: i32, dpi: i32) -> i32 {
         value * dpi / BASE_DPI
+    }
+
+    const fn rect_contains_point(rect: RECT, x: i32, y: i32) -> bool {
+        x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
     }
 
     unsafe fn fill_round_rect(
@@ -1712,20 +2678,34 @@ mod windows_impl {
         title_font: HFONT,
         body_font: HFONT,
         badge_font: HFONT,
+        button_font: HFONT,
         summary: Vec<u16>,
         body: Vec<u16>,
         badge_text: Vec<u16>,
         countdown: Option<PreBreakCountdown>,
+        actions: Option<BannerActions>,
+        menu_open: bool,
+        buttons: Vec<ButtonSlot>,
         timeline: Option<ProgressTimeline>,
         last_reduce_motion: bool,
+        last_held: bool,
+        ring_frozen: bool,
+        frozen_ratio: f64,
+        freeze_remaining_secs: Option<u64>,
+        last_ring_step: i32,
+        shown_at: Option<Instant>,
+        target_origin: (i32, i32),
+        slide: SlideState,
+        tracking_leave: bool,
+        hover_sent: bool,
+        pointer_seen: bool,
+        parked_cursor: Option<(i32, i32)>,
         timer_active: bool,
-        last_fill_w: i32,
         size: (i32, i32),
         icon_rect: RECT,
         title_rect: RECT,
         body_rect: RECT,
         badge_rect: RECT,
-        progress_track_rect: RECT,
     }
 
     impl Banner {
@@ -1751,7 +2731,7 @@ mod windows_impl {
             // SAFETY: the class is registered above and both strings are NUL-terminated.
             let hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                     class_name.as_ptr(),
                     window_title.as_ptr(),
                     WS_POPUP,
@@ -1803,20 +2783,34 @@ mod windows_impl {
                 title_font: ptr::null_mut(),
                 body_font: ptr::null_mut(),
                 badge_font: ptr::null_mut(),
+                button_font: ptr::null_mut(),
                 summary: Vec::new(),
                 body: Vec::new(),
                 badge_text: Vec::new(),
                 countdown: None,
+                actions: None,
+                menu_open: false,
+                buttons: Vec::new(),
                 timeline: None,
                 last_reduce_motion: false,
+                last_held: false,
+                ring_frozen: false,
+                frozen_ratio: 0.0,
+                freeze_remaining_secs: None,
+                last_ring_step: -1,
+                shown_at: None,
+                target_origin: (0, 0),
+                slide: SlideState::Idle,
+                tracking_leave: false,
+                hover_sent: false,
+                pointer_seen: false,
+                parked_cursor: None,
                 timer_active: false,
-                last_fill_w: -1,
                 size: (0, 0),
                 icon_rect: RECT::default(),
                 title_rect: RECT::default(),
                 body_rect: RECT::default(),
                 badge_rect: RECT::default(),
-                progress_track_rect: RECT::default(),
             })
         }
 
@@ -1838,6 +2832,18 @@ mod windows_impl {
             }
         }
 
+        fn sync_timer(&mut self, now: Instant) {
+            let animating_slide = !matches!(self.slide, SlideState::Idle);
+            let draining_ring = !self.last_reduce_motion
+                && !self.ring_frozen
+                && self.timeline.is_some_and(|tl| tl.ratio_at(now) > 0.0);
+            if animating_slide || draining_ring {
+                self.start_progress_timer();
+            } else {
+                self.stop_progress_timer();
+            }
+        }
+
         fn release_resources(&mut self) {
             // SAFETY: each handle is either null or owned by this banner and not selected into a DC.
             unsafe {
@@ -1850,6 +2856,9 @@ mod windows_impl {
                 if !self.badge_font.is_null() {
                     DeleteObject(self.badge_font);
                 }
+                if !self.button_font.is_null() {
+                    DeleteObject(self.button_font);
+                }
                 if !self.icon.is_null() {
                     DestroyIcon(self.icon);
                 }
@@ -1857,6 +2866,7 @@ mod windows_impl {
             self.title_font = ptr::null_mut();
             self.body_font = ptr::null_mut();
             self.badge_font = ptr::null_mut();
+            self.button_font = ptr::null_mut();
             self.icon = ptr::null_mut();
         }
 
@@ -1887,6 +2897,7 @@ mod windows_impl {
             self.title_font = message_font(dpi, Some(TITLE_FONT_WEIGHT), 108);
             self.body_font = message_font(dpi, None, 96);
             self.badge_font = message_font(dpi, Some(BADGE_FONT_WEIGHT), 112);
+            self.button_font = message_font(dpi, Some(TITLE_FONT_WEIGHT), 92);
             let icon_px = scale(ICON_SIZE, dpi);
             // SAFETY: the resource ID is a valid `MAKEINTRESOURCEW` value. Test executables have
             // no icon resource and get null, so the banner draws text only.
@@ -1938,6 +2949,40 @@ mod windows_impl {
             scale(logical, self.dpi)
         }
 
+        fn push_button_row(&mut self, y: i32, entries: Vec<(String, bool, Hit)>) {
+            let count = i32::try_from(entries.len()).unwrap_or(0);
+            if count <= 0 {
+                return;
+            }
+            let pad_x = scale(PAD_X, self.dpi);
+            let gap = scale(BUTTON_GAP, self.dpi);
+            let btn_h = scale(BUTTON_HEIGHT, self.dpi);
+            let width = scale(BANNER_WIDTH, self.dpi);
+            let inner_w = width - pad_x * 2;
+            let btn_w = (inner_w - gap * (count - 1)) / count;
+            let last_idx = entries.len() - 1;
+            for (idx, (text, primary, hit)) in entries.into_iter().enumerate() {
+                let idx_i32 = i32::try_from(idx).unwrap_or(0);
+                let left = pad_x + (btn_w + gap) * idx_i32;
+                let right = if idx == last_idx {
+                    width - pad_x
+                } else {
+                    left + btn_w
+                };
+                self.buttons.push(ButtonSlot {
+                    rect: RECT {
+                        left,
+                        top: y,
+                        right,
+                        bottom: y + btn_h,
+                    },
+                    label: text.encode_utf16().collect(),
+                    primary,
+                    hit,
+                });
+            }
+        }
+
         fn layout(&mut self) {
             let dpi = self.dpi;
             let has_countdown = self.countdown.is_some();
@@ -1956,16 +3001,70 @@ mod windows_impl {
             let icon = scale(ICON_SIZE, dpi);
             let badge_w = scale(BADGE_WIDTH, dpi);
             let badge_h = scale(BADGE_HEIGHT, dpi);
-            let progress_h = scale(PROGRESS_H, dpi).max(2);
-            let progress_gap = scale(PROGRESS_GAP, dpi);
+            let btn_h = scale(BUTTON_HEIGHT, dpi);
+            let row_gap = scale(ROW_GAP, dpi);
+            let menu_gap = scale(MENU_GAP, dpi);
             let text_block_h = title_h + gap + body_h;
             let row_h = text_block_h
                 .max(icon)
                 .max(if has_countdown { badge_h } else { 0 });
 
+            self.buttons.clear();
+            let active_actions = if has_countdown {
+                self.actions.as_ref().filter(|a| a.controls.any()).cloned()
+            } else {
+                None
+            };
+
             let width = scale(BANNER_WIDTH, dpi);
-            let (height, row_top) = if has_countdown {
-                (pad_y + row_h + progress_gap + progress_h + pad_y, pad_y)
+            let (height, row_top) = if let Some(actions) = active_actions {
+                let row_top = pad_y;
+                let btn_top = row_top + row_h + row_gap;
+                let mut row = Vec::new();
+                if let Some(text) = &actions.labels.postpone {
+                    row.push((text.clone(), true, Hit::Command(BannerCommand::Postpone)));
+                }
+                if actions.controls.can_skip {
+                    row.push((
+                        actions.labels.skip.to_owned(),
+                        false,
+                        Hit::Command(BannerCommand::Skip),
+                    ));
+                }
+                if actions.controls.can_pause {
+                    let arrow = if self.menu_open {
+                        "\u{25B4}"
+                    } else {
+                        "\u{25BE}"
+                    };
+                    row.push((
+                        format!("{} {arrow}", actions.labels.pause),
+                        false,
+                        Hit::TogglePauseMenu,
+                    ));
+                }
+                self.push_button_row(btn_top, row);
+                let mut bottom = btn_top + btn_h;
+                if self.menu_open && actions.controls.can_pause {
+                    let menu_top = bottom + menu_gap;
+                    let menu_entries = [
+                        (actions.labels.pause_30m, Some(30)),
+                        (actions.labels.pause_1h, Some(60)),
+                        (actions.labels.pause_until_enabled, None),
+                    ]
+                    .into_iter()
+                    .map(|(text, minutes)| {
+                        (
+                            text.to_owned(),
+                            false,
+                            Hit::Command(BannerCommand::Pause { minutes }),
+                        )
+                    })
+                    .collect();
+                    self.push_button_row(menu_top, menu_entries);
+                    bottom = menu_top + btn_h;
+                }
+                (bottom + pad_y, row_top)
             } else {
                 let h = (pad_y * 2 + row_h).max(scale(MIN_NOTICE_HEIGHT, dpi));
                 (h, (h - row_h) / 2)
@@ -2006,16 +3105,102 @@ mod windows_impl {
                     right: badge_left + badge_w,
                     bottom: badge_top + badge_h,
                 };
-                let track_top = height - pad_y - progress_h;
-                self.progress_track_rect = RECT {
-                    left: pad_x,
-                    top: track_top,
-                    right: width - pad_x,
-                    bottom: track_top + progress_h,
-                };
             } else {
                 self.badge_rect = RECT::default();
-                self.progress_track_rect = RECT::default();
+            }
+        }
+
+        fn hover_holds(&self) -> bool {
+            self.countdown.is_some() && self.actions.as_ref().is_some_and(|a| a.controls.any())
+        }
+
+        fn is_armed(&self) -> bool {
+            self.shown_at.is_some_and(|at| {
+                buttons_armed(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
+            })
+        }
+
+        fn current_ring_ratio(&self, now: Instant) -> f64 {
+            if self.last_reduce_motion {
+                return self
+                    .countdown
+                    .map_or(0.0, PreBreakCountdown::progress_ratio);
+            }
+            if self.ring_frozen {
+                return self.frozen_ratio;
+            }
+            self.timeline.map_or_else(
+                || {
+                    self.countdown
+                        .map_or(0.0, PreBreakCountdown::progress_ratio)
+                },
+                |tl| tl.ratio_at(now),
+            )
+        }
+
+        fn freeze_ring(&mut self) {
+            self.frozen_ratio = self.current_ring_ratio(Instant::now());
+            self.timeline = None;
+            self.ring_frozen = true;
+        }
+
+        fn resume_ring(&mut self, countdown: PreBreakCountdown) {
+            let ratio = self.frozen_ratio.clamp(0.0, 1.0);
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "total_secs fits comfortably in f64"
+            )]
+            let duration_secs = ratio * (countdown.total_secs as f64);
+            self.timeline = Some(ProgressTimeline {
+                started_at: Instant::now(),
+                start_ratio: ratio,
+                duration_secs,
+                total_secs: countdown.total_secs,
+                last_remaining_secs: countdown.remaining_secs,
+            });
+            self.ring_frozen = false;
+        }
+
+        fn set_pointer_hold(&mut self, hold: bool) {
+            if self.last_reduce_motion {
+                return;
+            }
+            if hold {
+                self.freeze_remaining_secs = self.countdown.map(|c| c.remaining_secs);
+                if !self.ring_frozen {
+                    self.freeze_ring();
+                }
+            } else {
+                self.freeze_remaining_secs = None;
+                if self.ring_frozen
+                    && !self.last_held
+                    && let Some(cd) = self.countdown
+                {
+                    self.resume_ring(cd);
+                }
+            }
+            self.sync_timer(Instant::now());
+        }
+
+        fn sync_hover_hold(&mut self, inside: bool) {
+            let want = hover_wants_hold(
+                inside,
+                self.menu_open,
+                self.hover_holds(),
+                matches!(self.slide, SlideState::Exiting { .. }),
+            );
+            if self.hover_sent == want {
+                return;
+            }
+            self.hover_sent = want;
+            push_banner_command(BannerCommand::Hold(want));
+            self.set_pointer_hold(want);
+        }
+
+        fn set_alpha(&self, alpha: u8) {
+            // SAFETY: `self.hwnd` is a layered window created with `WS_EX_LAYERED`.
+            unsafe {
+                SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
             }
         }
 
@@ -2025,6 +3210,7 @@ mod windows_impl {
             body: &str,
             accessible_label: &str,
             countdown: Option<PreBreakCountdown>,
+            actions: Option<&BannerActions>,
             theme_mode: ThemeMode,
         ) -> Result<(), PlatformError> {
             let mut cursor = POINT { x: 0, y: 0 };
@@ -2047,20 +3233,51 @@ mod windows_impl {
             unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
             let dpi = i32::try_from(dpi_x).unwrap_or(BASE_DPI);
 
+            if matches!(self.slide, SlideState::Exiting { .. }) {
+                self.slide = SlideState::Idle;
+                self.set_alpha(255);
+            }
+
             let summary: Vec<u16> = summary.encode_utf16().collect();
             let body: Vec<u16> = body.encode_utf16().collect();
             let summary_changed = self.summary != summary;
             let body_changed = self.body != body;
             let mode_changed = self.countdown.is_some() != countdown.is_some();
             let dpi_changed = self.dpi != dpi;
+            let actions_changed = self.actions.as_ref() != actions;
             // SAFETY: `self.hwnd` is the live banner window.
             let was_visible = unsafe { IsWindowVisible(self.hwnd) } != 0;
             let reduce_motion = windows_reduce_motion();
+            let held = actions.is_some_and(|a| a.held);
             self.summary = summary;
             self.body = body;
             self.countdown = countdown;
-            self.badge_text =
-                countdown.map_or_else(Vec::new, |cd| cd.badge_text().encode_utf16().collect());
+            if actions_changed {
+                self.actions = actions.cloned();
+            }
+            if !was_visible || !actions.is_some_and(|a| a.controls.can_pause) {
+                self.menu_open = false;
+            }
+            if banner_starts_fresh(was_visible, mode_changed) {
+                if was_visible {
+                    self.shown_at = Some(Instant::now());
+                }
+                self.tracking_leave = false;
+                self.hover_sent = false;
+                self.pointer_seen = false;
+                self.parked_cursor = Some((cursor.x, cursor.y));
+                self.ring_frozen = false;
+                self.freeze_remaining_secs = None;
+                self.last_ring_step = -1;
+            }
+            self.badge_text = countdown.map_or_else(Vec::new, |cd| {
+                let text = if held {
+                    format!("\u{23F8} {}", cd.badge_text())
+                } else {
+                    cd.badge_text()
+                };
+                text.encode_utf16().collect()
+            });
             if !was_visible || summary_changed || body_changed || mode_changed {
                 let a11y_title = wide_z(accessible_label);
                 // SAFETY: `self.hwnd` is live and `a11y_title` is NUL-terminated UTF-16.
@@ -2073,16 +3290,32 @@ mod windows_impl {
             if self.dark != Some(dark) {
                 self.apply_theme(dark);
             }
-            if !was_visible || body_changed || mode_changed || dpi_changed {
+            if !was_visible || body_changed || mode_changed || dpi_changed || actions_changed {
                 self.layout();
             }
 
+            let now = Instant::now();
+            let was_held = self.last_held;
+            self.last_held = held;
             if let Some(cd) = countdown {
+                if hover_freeze_ended(
+                    held,
+                    was_held,
+                    self.freeze_remaining_secs,
+                    cd.remaining_secs,
+                ) {
+                    self.freeze_remaining_secs = None;
+                }
                 if reduce_motion {
                     self.timeline = None;
-                    self.stop_progress_timer();
+                    self.ring_frozen = false;
+                } else if held || self.freeze_remaining_secs.is_some() {
+                    if !self.ring_frozen {
+                        self.freeze_ring();
+                    }
+                } else if self.ring_frozen {
+                    self.resume_ring(cd);
                 } else {
-                    let now = Instant::now();
                     let force_restart = !was_visible || mode_changed || self.last_reduce_motion;
                     let _ = ProgressTimeline::update_or_restart(
                         &mut self.timeline,
@@ -2090,15 +3323,11 @@ mod windows_impl {
                         cd,
                         force_restart,
                     );
-                    if self.timeline.is_some_and(|tl| tl.ratio_at(now) > 0.0) {
-                        self.start_progress_timer();
-                    } else {
-                        self.stop_progress_timer();
-                    }
                 }
             } else {
                 self.timeline = None;
-                self.stop_progress_timer();
+                self.ring_frozen = false;
+                self.freeze_remaining_secs = None;
             }
             self.last_reduce_motion = reduce_motion;
 
@@ -2108,46 +3337,174 @@ mod windows_impl {
                 self.size,
                 scale(MARGIN, self.dpi),
             );
-            let show_flag = if was_visible { 0 } else { SWP_SHOWWINDOW };
-            // SAFETY: `self.hwnd` is the live banner window. `SWP_NOACTIVATE` keeps the
-            // foreground app focused.
+            self.target_origin = (x, y);
+            if !was_visible {
+                self.set_alpha(0);
+                let start_y = if reduce_motion {
+                    y
+                } else {
+                    y - scale(SLIDE_OFFSET, self.dpi)
+                };
+                // SAFETY: `self.hwnd` is the live banner window. `SWP_NOACTIVATE` keeps the
+                // foreground app focused.
+                unsafe {
+                    SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        x,
+                        start_y,
+                        self.size.0,
+                        self.size.1,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+                self.shown_at = Some(now);
+                self.slide = SlideState::Entering {
+                    started_at: now,
+                    reduce_motion,
+                };
+            } else {
+                let flags = if matches!(self.slide, SlideState::Entering { .. }) {
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER
+                } else {
+                    SWP_NOACTIVATE
+                };
+                // SAFETY: `self.hwnd` is the live banner window.
+                unsafe {
+                    SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        x,
+                        y,
+                        self.size.0,
+                        self.size.1,
+                        flags,
+                    );
+                }
+                // SAFETY: `self.hwnd` is the live banner window.
+                unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
+            }
+            self.sync_timer(now);
+            Ok(())
+        }
+
+        fn relayout_and_resize(&mut self) {
+            self.layout();
+            let flags = if matches!(self.slide, SlideState::Entering { .. }) {
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER
+            } else {
+                SWP_NOACTIVATE
+            };
+            // SAFETY: `self.hwnd` is the live banner window.
             unsafe {
                 SetWindowPos(
                     self.hwnd,
                     HWND_TOPMOST,
-                    x,
-                    y,
+                    self.target_origin.0,
+                    self.target_origin.1,
                     self.size.0,
                     self.size.1,
-                    SWP_NOACTIVATE | show_flag,
+                    flags,
                 );
+                InvalidateRect(self.hwnd, ptr::null(), 0);
             }
-            if was_visible {
-                // SAFETY: `self.hwnd` is the live banner window.
-                unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
-            }
-            Ok(())
         }
 
-        fn paint(&self, hdc: HDC, dirty: RECT) {
+        fn step_slide(&mut self, now: Instant) -> bool {
+            let slide = self.slide;
+            match slide {
+                SlideState::Idle => false,
+                SlideState::Entering {
+                    started_at,
+                    reduce_motion,
+                } => {
+                    let raw = (now.saturating_duration_since(started_at).as_secs_f64()
+                        / BANNER_SLIDE_IN_SECS)
+                        .clamp(0.0, 1.0);
+                    let eased = cozy_ease_out_t(raw);
+                    let alpha = (eased * 255.0).round().clamp(0.0, 255.0) as u8;
+                    self.set_alpha(alpha);
+                    if !reduce_motion {
+                        let offset = scale(SLIDE_OFFSET, self.dpi);
+                        let start_y = self.target_origin.1 - offset;
+                        let cur_y = start_y + (f64::from(offset) * eased).round() as i32;
+                        // SAFETY: `self.hwnd` is the live banner window.
+                        unsafe {
+                            SetWindowPos(
+                                self.hwnd,
+                                HWND_TOPMOST,
+                                self.target_origin.0,
+                                cur_y,
+                                0,
+                                0,
+                                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                            );
+                        }
+                    }
+                    if raw >= 1.0 {
+                        self.set_alpha(255);
+                        self.slide = SlideState::Idle;
+                    }
+                    false
+                }
+                SlideState::Exiting {
+                    started_at,
+                    reduce_motion,
+                } => {
+                    let raw = (now.saturating_duration_since(started_at).as_secs_f64()
+                        / BANNER_SLIDE_OUT_SECS)
+                        .clamp(0.0, 1.0);
+                    let eased = cozy_ease_in_t(raw);
+                    let alpha = ((1.0 - eased) * 255.0).round().clamp(0.0, 255.0) as u8;
+                    self.set_alpha(alpha);
+                    if !reduce_motion {
+                        let offset = scale(SLIDE_OFFSET, self.dpi);
+                        let cur_y =
+                            self.target_origin.1 - (f64::from(offset) * eased).round() as i32;
+                        // SAFETY: `self.hwnd` is the live banner window.
+                        unsafe {
+                            SetWindowPos(
+                                self.hwnd,
+                                HWND_TOPMOST,
+                                self.target_origin.0,
+                                cur_y,
+                                0,
+                                0,
+                                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                            );
+                        }
+                    }
+                    if raw >= 1.0 {
+                        self.stop_progress_timer();
+                        self.slide = SlideState::Idle;
+                        self.menu_open = false;
+                        self.buttons.clear();
+                        self.timeline = None;
+                        self.shown_at = None;
+                        self.ring_frozen = false;
+                        self.freeze_remaining_secs = None;
+                        self.tracking_leave = false;
+                        self.hover_sent = false;
+                        self.pointer_seen = false;
+                        // SAFETY: `self.hwnd` is hidden here rather than destroyed inside `wnd_proc`.
+                        unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+                        return true;
+                    }
+                    false
+                }
+            }
+        }
+
+        fn paint(&self, hdc: HDC, _dirty: RECT) {
             let mut client = RECT::default();
             // SAFETY: `self.hwnd` is the live banner window and `client` is writable storage.
             unsafe { GetClientRect(self.hwnd, &mut client) };
-            let track = self.progress_track_rect;
-            let progress_only = self.countdown.is_some()
-                && track.right > track.left
-                && track.bottom > track.top
-                && dirty.left >= track.left
-                && dirty.top >= track.top
-                && dirty.right <= track.right
-                && dirty.bottom <= track.bottom;
-            let area = if progress_only { track } else { client };
-            let width = area.right - area.left;
-            let height = area.bottom - area.top;
+            let width = client.right - client.left;
+            let height = client.bottom - client.top;
             if width <= 0 || height <= 0 {
                 return;
             }
-            // Double-buffer GDI draws so 60fps progress bar updates never flicker.
+            // Double-buffer GDI draws so 60fps border progress updates never flicker.
             // SAFETY: `hdc` comes from `BeginPaint` for `self.hwnd`, and every handle is released.
             unsafe {
                 let mem_dc = CreateCompatibleDC(hdc);
@@ -2158,12 +3515,8 @@ mod windows_impl {
                 };
                 if !mem_dc.is_null() && !mem_bmp.is_null() {
                     let prev_bmp = SelectObject(mem_dc, mem_bmp);
-                    SetViewportOrgEx(mem_dc, -area.left, -area.top, ptr::null_mut());
-                    self.paint_area(mem_dc, client, progress_only);
-                    BitBlt(
-                        hdc, area.left, area.top, width, height, mem_dc, area.left, area.top,
-                        SRCCOPY,
-                    );
+                    self.paint_surface(mem_dc, client);
+                    BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
                     SelectObject(mem_dc, prev_bmp);
                     DeleteObject(mem_bmp);
                     DeleteDC(mem_dc);
@@ -2171,54 +3524,86 @@ mod windows_impl {
                     if !mem_dc.is_null() {
                         DeleteDC(mem_dc);
                     }
-                    self.paint_area(hdc, client, progress_only);
+                    self.paint_surface(hdc, client);
                 }
             }
         }
 
-        fn paint_area(&self, hdc: HDC, client: RECT, progress_only: bool) {
-            if !progress_only {
-                self.paint_surface(hdc, client);
+        fn paint_border_progress(
+            &self,
+            hdc: HDC,
+            client: RECT,
+            cozy: BannerPalette,
+            cd: PreBreakCountdown,
+        ) {
+            let colors = WinPalette::from_cozy(cozy);
+            let ring_w = scale(RING_WIDTH, self.dpi).max(2);
+            let inset = ring_w / 2;
+            let base_w = (scale(3, self.dpi) / 2).max(1);
+            let corner_radius = if self.dwm_rounded {
+                scale(DWM_CORNER_RADIUS, self.dpi)
+            } else {
+                0
+            };
+            let left = client.left + inset;
+            let top = client.top + inset;
+            let right = (client.right - inset).max(left + 1);
+            let bottom = (client.bottom - inset).max(top + 1);
+
+            // SAFETY: `hdc` is a live GDI device context and every created GDI object is restored and freed.
+            unsafe {
+                let border_pen = CreatePen(PS_SOLID, base_w, colors.border);
+                let prev_pen = SelectObject(hdc, border_pen);
+                let prev_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                if corner_radius > 0 {
+                    let ellipse = corner_radius * 2;
+                    RoundRect(hdc, left, top, right, bottom, ellipse, ellipse);
+                } else {
+                    Rectangle(hdc, left, top, right, bottom);
+                }
+                SelectObject(hdc, prev_brush);
+                SelectObject(hdc, prev_pen);
+                DeleteObject(border_pen);
+            }
+
+            let ratio = self.current_ring_ratio(Instant::now());
+            let span_w = f64::from((right - left - 1).max(1));
+            let span_h = f64::from((bottom - top - 1).max(1));
+            let pts = border_progress_polyline(span_w, span_h, f64::from(corner_radius), ratio);
+            if pts.len() < 2 {
                 return;
             }
-            let colors = WinPalette::from_cozy(BannerPalette::for_dark(self.dark.unwrap_or(false)));
-            // SAFETY: `hdc` is a live GDI device context and the brush is deleted after use.
+            let ring_color = if cd.is_urgent() {
+                colors.urgent_border
+            } else {
+                colors.fill
+            };
+            let gdi_pts: Vec<POINT> = pts
+                .into_iter()
+                .map(|(px, py)| POINT {
+                    x: left + px.round() as i32,
+                    y: top + py.round() as i32,
+                })
+                .collect();
+            let lb = LOGBRUSH {
+                lbStyle: BS_SOLID,
+                lbColor: ring_color,
+                lbHatch: 0,
+            };
+            let pen_style =
+                (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND).unsigned_abs();
+            // SAFETY: `hdc` is a live GDI device context; `gdi_pts` stays valid across `Polyline`.
             unsafe {
-                let background = CreateSolidBrush(colors.surface);
-                FillRect(hdc, &self.progress_track_rect, background);
-                DeleteObject(background);
-            }
-            self.paint_progress(hdc, &colors);
-        }
-
-        fn progress_fill_width(&self, now: Instant) -> i32 {
-            let track_w = self.progress_track_rect.right - self.progress_track_rect.left;
-            let ratio = self.countdown.map_or(0.0, |cd| {
-                self.timeline
-                    .map_or_else(|| cd.progress_ratio(), |tl| tl.ratio_at(now))
-            });
-            (f64::from(track_w) * ratio).round() as i32
-        }
-
-        fn paint_progress(&self, hdc: HDC, colors: &WinPalette) {
-            let track = self.progress_track_rect;
-            let track_w = track.right - track.left;
-            let track_h = track.bottom - track.top;
-            if track_w <= 0 || track_h <= 0 {
-                return;
-            }
-            // SAFETY: `hdc` is a live GDI device context and every handle is owned or restored.
-            unsafe {
-                fill_round_rect(hdc, track, track_h, colors.track, colors.track, 1);
-
-                let fill_w = self.progress_fill_width(Instant::now());
-                if fill_w > 0 {
-                    let fill_rect = RECT {
-                        right: (track.left + fill_w).min(track.right),
-                        ..track
-                    };
-                    let radius = track_h.min(fill_w);
-                    fill_round_rect(hdc, fill_rect, radius, colors.fill, colors.fill, 1);
+                let ring_pen = ExtCreatePen(pen_style, ring_w.unsigned_abs(), &lb, 0, ptr::null());
+                if !ring_pen.is_null() {
+                    let prev_pen = SelectObject(hdc, ring_pen);
+                    Polyline(
+                        hdc,
+                        gdi_pts.as_ptr(),
+                        i32::try_from(gdi_pts.len()).unwrap_or(i32::MAX),
+                    );
+                    SelectObject(hdc, prev_pen);
+                    DeleteObject(ring_pen);
                 }
             }
         }
@@ -2234,7 +3619,7 @@ mod windows_impl {
                 FillRect(hdc, &client, background);
                 DeleteObject(background);
 
-                if !self.dwm_rounded {
+                if self.countdown.is_none() && !self.dwm_rounded {
                     let border_w = scale(1, self.dpi).max(1);
                     let border_pen = CreatePen(PS_INSIDEFRAME, border_w, colors.border);
                     let prev_pen = SelectObject(hdc, border_pen);
@@ -2297,7 +3682,38 @@ mod windows_impl {
                         DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
                     );
 
-                    self.paint_progress(hdc, &colors);
+                    if !self.buttons.is_empty() {
+                        let btn_radius = scale(BUTTON_RADIUS, self.dpi) * 2;
+                        let pad_h = scale(4, self.dpi);
+                        SelectObject(hdc, self.button_font);
+                        for button in &self.buttons {
+                            let (bg, border, fg) = if button.primary {
+                                (colors.urgent_bg, colors.urgent_border, colors.urgent_text)
+                            } else {
+                                (colors.surface, colors.border, colors.title)
+                            };
+                            fill_round_rect(hdc, button.rect, btn_radius, bg, border, border_w);
+                            let mut text_rect = RECT {
+                                left: button.rect.left + pad_h,
+                                top: button.rect.top,
+                                right: (button.rect.right - pad_h).max(button.rect.left + pad_h),
+                                bottom: button.rect.bottom,
+                            };
+                            SetTextColor(hdc, fg);
+                            draw_text(
+                                hdc,
+                                &button.label,
+                                &mut text_rect,
+                                DT_SINGLELINE
+                                    | DT_CENTER
+                                    | DT_VCENTER
+                                    | DT_END_ELLIPSIS
+                                    | DT_NOPREFIX,
+                            );
+                        }
+                    }
+
+                    self.paint_border_progress(hdc, client, cozy, cd);
                 }
                 SelectObject(hdc, previous);
             }
@@ -2323,20 +3739,91 @@ mod windows_impl {
     ) -> LRESULT {
         match msg {
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
-            WM_LBUTTONDOWN => {
-                USER_DISMISSED.store(true, Ordering::Release);
+            WM_MOUSEMOVE => {
                 BANNER.with(|slot| {
                     if let Ok(mut guard) = slot.try_borrow_mut()
                         && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
                     {
-                        banner.stop_progress_timer();
+                        if matches!(banner.slide, SlideState::Exiting { .. }) {
+                            return;
+                        }
+                        let mut cursor = POINT { x: 0, y: 0 };
+                        // SAFETY: `cursor` is writable storage for a `POINT`.
+                        unsafe { GetCursorPos(&mut cursor) };
+                        if !pointer_moved_since_show(banner.parked_cursor, (cursor.x, cursor.y)) {
+                            return;
+                        }
+                        banner.parked_cursor = None;
+                        if !banner.tracking_leave {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: size_u32::<TRACKMOUSEEVENT>(),
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            // SAFETY: `hwnd` is the live window and `tme.cbSize` is initialized.
+                            banner.tracking_leave = unsafe { TrackMouseEvent(&mut tme) } != 0;
+                        }
+                        banner.pointer_seen = true;
+                        banner.sync_hover_hold(true);
                     }
                 });
-                // Hide only: `DestroyWindow` here would free the window while it dispatches.
-                // SAFETY: `hwnd` is the live banner window that received this message.
-                unsafe {
-                    KillTimer(hwnd, PROGRESS_TIMER_ID);
-                    ShowWindow(hwnd, SW_HIDE);
+                0
+            }
+            WM_MOUSELEAVE => {
+                BANNER.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut()
+                        && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
+                    {
+                        banner.tracking_leave = false;
+                        banner.sync_hover_hold(false);
+                    }
+                });
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let x = i32::from((lparam & 0xFFFF) as i16);
+                let y = i32::from(((lparam >> 16) & 0xFFFF) as i16);
+                let mut hide_notice = false;
+                BANNER.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut()
+                        && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
+                    {
+                        if matches!(banner.slide, SlideState::Exiting { .. }) {
+                            return;
+                        }
+                        if banner.countdown.is_none() {
+                            USER_DISMISSED.store(true, Ordering::Release);
+                            banner.stop_progress_timer();
+                            hide_notice = true;
+                            return;
+                        }
+                        if !banner.is_armed() {
+                            return;
+                        }
+                        let hit = banner
+                            .buttons
+                            .iter()
+                            .find(|btn| rect_contains_point(btn.rect, x, y))
+                            .map(|btn| btn.hit);
+                        match hit {
+                            Some(Hit::Command(cmd)) => push_banner_command(cmd),
+                            Some(Hit::TogglePauseMenu) => {
+                                banner.menu_open = !banner.menu_open;
+                                banner.relayout_and_resize();
+                                banner.sync_hover_hold(true);
+                            }
+                            None => {}
+                        }
+                    }
+                });
+                if hide_notice {
+                    // Hide only: `DestroyWindow` here would free the window while it dispatches.
+                    // SAFETY: `hwnd` is the live banner window that received this message.
+                    unsafe {
+                        KillTimer(hwnd, PROGRESS_TIMER_ID);
+                        ShowWindow(hwnd, SW_HIDE);
+                    }
                 }
                 0
             }
@@ -2346,18 +3833,18 @@ mod windows_impl {
                         && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
                     {
                         let now = Instant::now();
-                        let fill_w = banner.progress_fill_width(now);
-                        if fill_w != banner.last_fill_w {
-                            banner.last_fill_w = fill_w;
-                            let track = banner.progress_track_rect;
-                            // SAFETY: `hwnd` is the live banner window and `track` is a client rect.
-                            unsafe { InvalidateRect(hwnd, &track, 0) };
+                        if banner.step_slide(now) {
+                            return;
                         }
-                        let still_running =
-                            banner.timeline.is_some_and(|tl| tl.ratio_at(now) > 0.0);
-                        if !still_running {
-                            banner.stop_progress_timer();
+                        if !banner.last_reduce_motion && !banner.ring_frozen {
+                            let step = (banner.current_ring_ratio(now) * 1000.0).round() as i32;
+                            if step != banner.last_ring_step {
+                                banner.last_ring_step = step;
+                                // SAFETY: `hwnd` is the live banner window.
+                                unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                            }
                         }
+                        banner.sync_timer(now);
                     }
                 });
                 0
@@ -2392,6 +3879,34 @@ mod windows_impl {
         }
     }
 
+    pub(super) fn reconcile_hover() {
+        BANNER.with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut()
+                && let Some(banner) = guard.as_mut()
+            {
+                if !(banner.pointer_seen || banner.hover_sent)
+                    || matches!(banner.slide, SlideState::Exiting { .. })
+                {
+                    return;
+                }
+                // SAFETY: `banner.hwnd` is live and `cursor`/`rect` are writable storage.
+                let visible = unsafe { IsWindowVisible(banner.hwnd) } != 0;
+                if !visible {
+                    return;
+                }
+                let mut cursor = POINT { x: 0, y: 0 };
+                let mut rect = RECT::default();
+                // SAFETY: both pointers are valid writable storage for this live window.
+                let ok = unsafe {
+                    GetCursorPos(&mut cursor) != 0 && GetWindowRect(banner.hwnd, &mut rect) != 0
+                };
+                if ok {
+                    banner.sync_hover_hold(rect_contains_point(rect, cursor.x, cursor.y));
+                }
+            }
+        });
+    }
+
     fn clear_banner() {
         let banner = BANNER.with(|slot| slot.try_borrow_mut().ok().and_then(|mut g| g.take()));
         drop(banner);
@@ -2402,11 +3917,15 @@ mod windows_impl {
         body: &str,
         accessible_label: &str,
         countdown: Option<PreBreakCountdown>,
+        actions: Option<&BannerActions>,
         theme_mode: ThemeMode,
     ) -> Result<(), PlatformError> {
-        if USER_DISMISSED.load(Ordering::Acquire) {
+        if countdown.is_none() && USER_DISMISSED.load(Ordering::Acquire) {
             clear_banner();
             return Ok(());
+        }
+        if countdown.is_some() {
+            USER_DISMISSED.store(false, Ordering::Release);
         }
         let _dpi_scope = DpiScope::per_monitor();
         BANNER.with(|slot| {
@@ -2417,14 +3936,46 @@ mod windows_impl {
                 *guard = Some(Banner::new()?);
             }
             guard.as_mut().map_or(Ok(()), |banner| {
-                banner.show_or_update(summary, body, accessible_label, countdown, theme_mode)
+                banner.show_or_update(
+                    summary,
+                    body,
+                    accessible_label,
+                    countdown,
+                    actions,
+                    theme_mode,
+                )
             })
         })
     }
 
     pub(super) fn dismiss() {
         USER_DISMISSED.store(false, Ordering::Release);
-        clear_banner();
+        let animated = BANNER.with(|slot| {
+            let Ok(mut guard) = slot.try_borrow_mut() else {
+                return false;
+            };
+            let Some(banner) = guard.as_mut() else {
+                return true;
+            };
+            if matches!(banner.slide, SlideState::Exiting { .. }) {
+                return true;
+            }
+            // SAFETY: `banner.hwnd` is the live banner window.
+            if unsafe { IsWindowVisible(banner.hwnd) } == 0 {
+                return false;
+            }
+            banner.tracking_leave = false;
+            banner.hover_sent = false;
+            banner.slide = SlideState::Exiting {
+                started_at: Instant::now(),
+                reduce_motion: windows_reduce_motion(),
+            };
+            banner.start_progress_timer();
+            true
+        });
+        if !animated {
+            clear_banner();
+        }
     }
 }
 
@@ -2592,7 +4143,7 @@ mod tests {
     }
 
     #[test]
-    fn macos_banner_anchors_top_right_inside_visible_frame() {
+    fn macos_banner_anchors_top_center_inside_visible_frame() {
         let visible = ScreenRect {
             x: 0.0,
             y: 54.0,
@@ -2600,8 +4151,18 @@ mod tests {
             height: 904.0,
         };
         assert_eq!(
-            compute_macos_banner_origin(visible, (368.0, 68.0)),
-            (1128.0, 874.0)
+            compute_macos_banner_origin(visible, visible, (368.0, 68.0)),
+            (572.0, 874.0)
+        );
+        let laptop = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 875.0,
+        };
+        assert_eq!(
+            compute_macos_banner_origin(laptop, laptop, (432.0, 152.0)),
+            (504.0, 707.0)
         );
 
         let tiny = ScreenRect {
@@ -2611,20 +4172,48 @@ mod tests {
             height: 60.0,
         };
         assert_eq!(
-            compute_macos_banner_origin(tiny, (368.0, 68.0)),
+            compute_macos_banner_origin(tiny, tiny, (368.0, 68.0)),
             (116.0, 56.0)
         );
     }
 
     #[test]
-    fn windows_banner_anchors_bottom_right_inside_work_area() {
+    fn macos_banner_centers_on_screen_when_dock_is_on_the_side() {
+        let screen = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1800.0,
+            height: 1169.0,
+        };
+        let right_dock = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1720.0,
+            height: 1136.0,
+        };
         assert_eq!(
-            compute_windows_banner_origin((0, 0, 1920, 1032), (368, 68), 16),
-            (1536, 948)
+            compute_macos_banner_origin(screen, right_dock, (368.0, 152.0)),
+            (716.0, 968.0)
+        );
+        let left_dock = ScreenRect {
+            x: 80.0,
+            ..right_dock
+        };
+        assert_eq!(
+            compute_macos_banner_origin(screen, left_dock, (368.0, 152.0)),
+            (716.0, 968.0)
+        );
+    }
+
+    #[test]
+    fn windows_banner_anchors_top_center_inside_work_area() {
+        assert_eq!(
+            compute_windows_banner_origin((0, 0, 1920, 1032), (400, 120), 16),
+            (760, 16)
         );
         assert_eq!(
             compute_windows_banner_origin((-1280, 0, 0, 984), (460, 85), 20),
-            (-480, 879)
+            (-870, 20)
         );
         assert_eq!(
             compute_windows_banner_origin((100, 40, 400, 100), (368, 68), 16),
@@ -2677,7 +4266,6 @@ mod tests {
         }
 
         assert_eq!(COZY_EASE_OUT, (0.22, 1.0, 0.36, 1.0));
-        assert!((COZY_ENTER_DURATION_SECS - 0.26).abs() < 1e-9);
         assert!((COZY_FAST_DURATION_SECS - 0.16).abs() < 1e-9);
     }
 
@@ -2792,7 +4380,14 @@ mod tests {
     #[test]
     fn noop_notifier_succeeds_without_display_or_dbus() -> Result<(), Box<dyn std::error::Error>> {
         let notifier = OsNotifier::noop();
-        notifier.show_pre_break(BreakType::Short, "Look away", 10, 10)?;
+        notifier.show_pre_break(
+            BreakType::Short,
+            "Look away",
+            10,
+            10,
+            PreBreakControls::default(),
+            false,
+        )?;
         notifier.dismiss()?;
         Ok(())
     }
@@ -2800,8 +4395,211 @@ mod tests {
     #[test]
     fn os_notifier_degrades_gracefully_in_headless_env() {
         let notifier = OsNotifier::new();
-        let res = notifier.show_pre_break(BreakType::Short, "Look away", 5, 10);
+        let res = notifier.show_pre_break(
+            BreakType::Short,
+            "Look away",
+            5,
+            10,
+            PreBreakControls::default(),
+            false,
+        );
         assert!(matches!(res, Ok(()) | Err(PlatformError::Unavailable(_))));
         assert!(notifier.dismiss().is_ok());
+    }
+
+    #[test]
+    fn postpone_label_whole_minutes() {
+        assert_eq!(
+            pre_break_button_labels(Locale::Vi, Some(300))
+                .postpone
+                .as_deref(),
+            Some("Hoãn 5 phút")
+        );
+        assert_eq!(
+            pre_break_button_labels(Locale::En, Some(300))
+                .postpone
+                .as_deref(),
+            Some("Postpone 5 min")
+        );
+    }
+
+    #[test]
+    fn parked_pointer_under_a_new_banner_is_not_a_move() {
+        assert!(!super::pointer_moved_since_show(Some((960, 20)), (960, 20)));
+        assert!(super::pointer_moved_since_show(Some((960, 20)), (961, 20)));
+        assert!(super::pointer_moved_since_show(None, (960, 20)));
+    }
+
+    #[test]
+    fn hover_freeze_ends_when_the_scheduler_releases_or_refuses_the_hold() {
+        assert!(super::hover_freeze_ended(false, true, Some(5), 5));
+        assert!(super::hover_freeze_ended(false, false, Some(5), 4));
+        assert!(!super::hover_freeze_ended(false, false, Some(5), 5));
+        assert!(!super::hover_freeze_ended(true, true, Some(5), 4));
+    }
+
+    #[test]
+    fn closing_banner_never_holds_the_countdown() {
+        assert!(super::hover_wants_hold(true, false, true, false));
+        assert!(super::hover_wants_hold(false, true, true, false));
+        assert!(!super::hover_wants_hold(true, true, true, true));
+        assert!(!super::hover_wants_hold(true, true, false, false));
+    }
+
+    #[test]
+    fn banner_rearms_when_a_visible_notice_turns_into_a_countdown() {
+        assert!(super::banner_starts_fresh(false, false));
+        assert!(super::banner_starts_fresh(true, true));
+        assert!(!super::banner_starts_fresh(true, false));
+    }
+
+    #[test]
+    fn postpone_label_uses_seconds_when_not_whole_minutes() {
+        assert_eq!(
+            pre_break_button_labels(Locale::Vi, Some(90))
+                .postpone
+                .as_deref(),
+            Some("Hoãn 90 giây")
+        );
+        assert_eq!(
+            pre_break_button_labels(Locale::En, Some(90))
+                .postpone
+                .as_deref(),
+            Some("Postpone 90 s")
+        );
+    }
+
+    #[test]
+    fn postpone_label_absent_when_hidden() {
+        assert!(pre_break_button_labels(Locale::Vi, None).postpone.is_none());
+    }
+
+    #[test]
+    fn other_labels_localized() {
+        let vi = pre_break_button_labels(Locale::Vi, None);
+        assert_eq!(
+            (
+                vi.skip,
+                vi.pause,
+                vi.pause_30m,
+                vi.pause_1h,
+                vi.pause_until_enabled
+            ),
+            ("Bỏ qua", "Tạm dừng", "30 phút", "1 giờ", "Đến khi bật lại")
+        );
+        let en = pre_break_button_labels(Locale::En, None);
+        assert_eq!(
+            (
+                en.skip,
+                en.pause,
+                en.pause_30m,
+                en.pause_1h,
+                en.pause_until_enabled
+            ),
+            ("Skip", "Pause", "30 minutes", "1 hour", "Until I resume")
+        );
+    }
+
+    fn polyline_length(points: &[(f64, f64)]) -> f64 {
+        points
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .sum()
+    }
+
+    #[test]
+    fn border_polyline_starts_top_center_and_shrinks() {
+        let (w, h, r) = (400.0, 120.0, 16.0);
+        let perimeter = 2.0 * (w + h) - 8.0 * r + 2.0 * std::f64::consts::PI * r;
+
+        let full = border_progress_polyline(w, h, r, 1.0);
+        assert_eq!(full.first(), Some(&(w / 2.0, 0.0)));
+        assert!((polyline_length(&full) - perimeter).abs() < 1.0);
+
+        let quarter = border_progress_polyline(w, h, r, 0.25);
+        assert!((polyline_length(&quarter) - 0.25 * perimeter).abs() < 1.0);
+        let last = quarter.last().copied().unwrap_or_default();
+        assert!((last.0 - w / 2.0).abs() < 1e-6 && last.1.abs() < 1e-6);
+
+        assert!(border_progress_polyline(w, h, r, 0.0).is_empty());
+
+        let square_full = border_progress_polyline(w, h, 0.0, 1.0);
+        assert_eq!(square_full.first(), Some(&(w / 2.0, 0.0)));
+        assert!((polyline_length(&square_full) - 2.0 * (w + h)).abs() < 1e-6);
+
+        let square_quarter = border_progress_polyline(w, h, 0.0, 0.25);
+        assert!((polyline_length(&square_quarter) - 0.5 * (w + h)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cozy_easing_curves_respect_endpoints_and_shape() {
+        assert_eq!(cozy_ease_out_t(0.0), 0.0);
+        assert_eq!(cozy_ease_out_t(1.0), 1.0);
+        assert!(cozy_ease_out_t(0.5) > 0.5);
+
+        assert_eq!(cozy_ease_in_t(0.0), 0.0);
+        assert_eq!(cozy_ease_in_t(1.0), 1.0);
+        assert!(cozy_ease_in_t(0.5) < 0.5);
+    }
+
+    #[test]
+    fn linux_action_maps_known_ids_and_ignores_others() {
+        assert_eq!(
+            linux_action_to_command("postpone"),
+            Some(BannerCommand::Postpone)
+        );
+        assert_eq!(linux_action_to_command("skip"), Some(BannerCommand::Skip));
+        assert_eq!(
+            linux_action_to_command("pause_30m"),
+            Some(BannerCommand::Pause { minutes: Some(30) })
+        );
+        assert_eq!(linux_action_to_command("default"), None);
+        assert_eq!(linux_action_to_command("unknown"), None);
+    }
+
+    #[test]
+    fn linux_actions_follow_controls_and_locale() {
+        let all = PreBreakControls {
+            postpone_secs: Some(300),
+            can_skip: true,
+            can_pause: true,
+        };
+        assert_eq!(
+            linux_notification_actions(Locale::Vi, all),
+            vec![
+                ("postpone", "Hoãn 5 phút".to_owned()),
+                ("skip", "Bỏ qua".to_owned()),
+                ("pause_30m", "Tạm dừng 30 phút".to_owned()),
+            ]
+        );
+        assert!(linux_notification_actions(Locale::En, PreBreakControls::default()).is_empty());
+
+        let only_pause = PreBreakControls {
+            postpone_secs: None,
+            can_skip: false,
+            can_pause: true,
+        };
+        assert_eq!(
+            linux_notification_actions(Locale::En, only_pause),
+            vec![("pause_30m", "Pause 30 minutes".to_owned())]
+        );
+    }
+
+    #[test]
+    fn buttons_arm_after_slide_in_plus_delay() {
+        assert!(!buttons_armed(819));
+        assert!(buttons_armed(820));
+    }
+
+    #[test]
+    fn take_commands_drains_queue_in_order() {
+        let notifier = OsNotifier::noop();
+        push_banner_command(BannerCommand::Hold(true));
+        push_banner_command(BannerCommand::Postpone);
+        assert_eq!(
+            notifier.take_commands(),
+            vec![BannerCommand::Hold(true), BannerCommand::Postpone]
+        );
+        assert!(notifier.take_commands().is_empty());
     }
 }

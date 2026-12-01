@@ -41,7 +41,7 @@ pub use feedback::send_feedback;
 pub use idle::SystemIdleProvider;
 pub use ipc::{DEFAULT_IPC_TIMEOUT, IpcClient, IpcError, IpcServer};
 pub use locale::detect_system_locale;
-pub use notify::{OsNotifier, format_pre_break_notification_localized};
+pub use notify::{BannerCommand, OsNotifier, format_pre_break_notification_localized};
 pub use overlay::{OVERLAY_SHOWN_SIGNAL, SubprocessOverlayLauncher};
 pub use paths::{
     AppPaths, resolve_current_exe, session_path_for_config, update_cache_path_for_config,

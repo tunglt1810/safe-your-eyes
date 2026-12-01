@@ -3810,6 +3810,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "sye-e2e"
+version = "0.6.1"
+dependencies = [
+ "libc",
+ "objc2-app-kit",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "serde_json",
+ "toml 1.2.2+spec-1.1.0",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "sye-platform"
 version = "0.6.1"
 dependencies = [

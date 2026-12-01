@@ -61,7 +61,7 @@ You need Rust 1.97 or newer. On Linux you also need `libgtk-4-dev` and `pkg-conf
 ```bash
 cargo test --workspace
 cargo build --bin safe-your-eyes
-python3 e2e/run_e2e.py --bin target/debug/safe-your-eyes --tier all   # 72 E2E tests, Python 3.11+
+SYE_E2E_BIN=target/debug/safe-your-eyes cargo test -p sye-e2e --features e2e -- --test-threads=4   # 72 E2E tests
 cargo build --release --bin safe-your-eyes
 ```
 

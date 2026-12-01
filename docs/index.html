@@ -391,7 +391,6 @@
       .section p,
       .section li {
         color: var(--text-secondary);
-        max-inline-size: 65ch;
       }
 
       .section p {
@@ -689,20 +688,24 @@
     <section class="section" id="code-signing-policy">
       <h2 data-i18n="csH">Code Signing Policy</h2>
       <p data-i18n="csP">
-        Windows packages distributed through the Microsoft Store are signed by Microsoft. Standalone downloads on GitHub Releases are built from this repository by GitHub Actions with SHA-256 checksums and VirusTotal scans.
+        Microsoft signs the Microsoft Store version. Downloads on GitHub are built straight from the public source and scanned on VirusTotal.
       </p>
       <ul>
-        <li data-i18n="csL1"><strong>Open</strong>: The source is on <a href="https://github.com/tunglt1810/safe-your-eyes">GitHub</a>. GitHub builds every download from it, and each one is scanned on VirusTotal.</li>
-        <li data-i18n="csL2"><strong>Maintainer</strong>: <a href="https://github.com/tunglt1810">@tunglt1810</a> writes, reviews and approves every change.</li>
-        <li data-i18n="csL3"><strong>License</strong>: Open source under <strong>GPL-2.0-only</strong>.</li>
+        <li data-i18n="csL1"><strong>Open source</strong>: All code is public on <a href="https://github.com/tunglt1810/safe-your-eyes">GitHub</a>.</li>
+        <li data-i18n="csL2"><strong>Maintainer</strong>: <a href="https://github.com/tunglt1810">@tunglt1810</a>.</li>
+        <li data-i18n="csL3"><strong>License</strong>: <strong>GPL-2.0-only</strong>.</li>
       </ul>
     </section>
 
     <section class="section" id="privacy-policy">
       <h2 data-i18n="pvH">Privacy Policy</h2>
-      <p data-i18n="pvP">
-        This program does not transfer personal information or telemetry to networked systems, unless you send feedback. When you press Send Feedback, the program sends your message, your optional contact, the app version, the operating system, the processor type, and the language to a Cloudflare Worker that the maintainer operates. The Worker uses your IP address only to limit the request rate and does not save the IP address. The maintainer uses feedback only to fix problems and improve the program. The program sends feedback through HTTPS. Cloudflare processes and stores it for the maintainer. The maintainer does not sell it. The Worker deletes feedback after 12 months. To request an earlier deletion, send a message through the feedback form. Include the contact or the text of the original feedback. When automatic update checks are enabled (configurable in Settings) or when you manually check for or install an update, the program sends HTTPS requests to GitHub Releases solely to check for and download new versions.
+      <p data-i18n="pvP1">
+        No tracking, no data collection. The app only connects to the internet in two cases:
       </p>
+      <ul>
+        <li data-i18n="pvL1"><strong>Feedback</strong>: When you send feedback, your message, optional contact, and basic device info (app version, system, language) are stored on Cloudflare so I can fix bugs and improve the app. Your connection is checked briefly to stop spam and never saved. I never sell it, and messages auto-delete after 12 months (or sooner if you ask via the form).</li>
+        <li data-i18n="pvL2"><strong>Updates</strong>: Auto-checks (can be turned off in Settings) and manual updates only check GitHub for newer versions.</li>
+      </ul>
     </section>
 
     <section class="section" id="support">
@@ -748,12 +751,14 @@
       setH: 'Cài đặt',
       setP: 'Muốn nghỉ lâu hơn hay thưa hơn thì chỉnh ở đây. Giao diện tự đổi sáng, tối theo máy của bạn.',
       csH: 'Chữ ký số',
-      csP: 'Bản cài Windows trên Microsoft Store được chính Microsoft ký số. Các file tải rời trên GitHub Releases do GitHub Actions tự đóng gói kèm mã kiểm tra SHA-256 và báo cáo VirusTotal.',
-      csL1: '<strong>Công khai</strong>: Mã nguồn trên <a href="https://github.com/tunglt1810/safe-your-eyes">GitHub</a>. Bản tải về do GitHub tự đóng gói và đã quét virus trên VirusTotal.',
+      csP: 'Bản trên Microsoft Store do Microsoft ký xác nhận. Bản tải từ GitHub được tạo trực tiếp từ mã nguồn công khai và đã quét VirusTotal.',
+      csL1: '<strong>Mã nguồn mở</strong>: Công khai trên <a href="https://github.com/tunglt1810/safe-your-eyes">GitHub</a>.',
       csL2: '<strong>Người phụ trách</strong>: <a href="https://github.com/tunglt1810">@tunglt1810</a>.',
-      csL3: '<strong>Giấy phép</strong>: Mã nguồn mở <strong>GPL-2.0-only</strong>.',
+      csL3: '<strong>Giấy phép</strong>: <strong>GPL-2.0-only</strong>.',
       pvH: 'Quyền riêng tư',
-      pvP: 'App không gửi dữ liệu cá nhân hay telemetry đi đâu, trừ khi bạn gửi góp ý. Khi bạn bấm Gửi góp ý, app gửi nội dung, thông tin liên hệ (nếu có), phiên bản app, hệ điều hành, loại bộ xử lý và ngôn ngữ tới một Cloudflare Worker do người phụ trách vận hành. Worker chỉ dùng địa chỉ IP để giới hạn tần suất gửi và không lưu địa chỉ IP. Người phụ trách chỉ dùng góp ý để sửa lỗi và cải thiện app. App gửi góp ý qua HTTPS. Cloudflare xử lý và lưu góp ý thay cho người phụ trách. Người phụ trách không bán góp ý. Worker xóa góp ý sau 12 tháng. Muốn xóa sớm hơn, hãy gửi yêu cầu qua form Góp ý và ghi liên hệ hoặc nội dung của góp ý cũ. Khi bật tự động kiểm tra cập nhật (có thể tắt trong Cài đặt) hoặc khi bạn bấm kiểm tra/cập nhật thủ công, app chỉ gọi HTTPS tới GitHub Releases để kiểm tra và tải phiên bản mới.',
+      pvP1: 'Không theo dõi, không thu thập dữ liệu. App chỉ kết nối mạng trong 2 trường hợp:',
+      pvL1: '<strong>Góp ý</strong>: Khi bạn gửi góp ý, nội dung, thông tin liên hệ (nếu có) và vài thông tin cơ bản (phiên bản app, hệ điều hành, ngôn ngữ) được lưu trên Cloudflare để mình sửa lỗi và cải thiện app. Kết nối của bạn chỉ được kiểm tra nhanh để chống spam, không lưu lại. Mình không bán dữ liệu, góp ý tự xóa sau 12 tháng (cần xóa sớm cứ nhắn qua form).',
+      pvL2: '<strong>Cập nhật</strong>: Tự động kiểm tra (tắt được trong Cài đặt) hoặc cập nhật thủ công chỉ kiểm tra bản mới trên GitHub.',
       spH: 'Ủng hộ',
       spP: 'Mình làm app lúc rảnh, chạy bằng cà phê là chính. Nếu nó cứu được đôi mắt bạn, tiếp nhiên liệu cho mình nhé.',
       qr: 'Quét mã, tiếp cà phê',

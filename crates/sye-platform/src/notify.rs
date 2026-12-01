@@ -78,17 +78,65 @@ mod banner_layout {
     pub(crate) const BADGE_WIDTH: i32 = 64;
     pub(crate) const BADGE_HEIGHT: i32 = 32;
     pub(crate) const BADGE_GAP: i32 = 12;
-    #[cfg(windows)]
-    pub(crate) const PROGRESS_H: i32 = 4;
-    #[cfg(windows)]
-    pub(crate) const PROGRESS_GAP: i32 = 12;
 }
 
 // Cozy v0.2.0 motion tokens (`tunglt1810/cozy`: `tokens/cozy.tokens.json`).
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", windows, test))]
 const COZY_EASE_OUT: (f32, f32, f32, f32) = (0.22, 1.0, 0.36, 1.0);
+#[cfg(any(windows, test))]
+const COZY_EASE_IN: (f32, f32, f32, f32) = (0.4, 0.0, 1.0, 1.0);
 #[cfg(any(target_os = "macos", test))]
 const COZY_FAST_DURATION_SECS: f64 = 0.16;
+
+#[cfg(any(windows, test))]
+fn cubic_bezier_y(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let sample = |u: f64, p1: f64, p2: f64| {
+        let inv = 1.0 - u;
+        3.0 * inv * inv * u * p1 + 3.0 * inv * u * u * p2 + u * u * u
+    };
+    let mut lo = 0.0_f64;
+    let mut hi = 1.0_f64;
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi);
+        if sample(mid, x1, x2) < t {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    sample(0.5 * (lo + hi), y1, y2).clamp(0.0, 1.0)
+}
+
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn cozy_ease_out_t(t: f64) -> f64 {
+    cubic_bezier_y(
+        f64::from(COZY_EASE_OUT.0),
+        f64::from(COZY_EASE_OUT.1),
+        f64::from(COZY_EASE_OUT.2),
+        f64::from(COZY_EASE_OUT.3),
+        t,
+    )
+}
+
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn cozy_ease_in_t(t: f64) -> f64 {
+    cubic_bezier_y(
+        f64::from(COZY_EASE_IN.0),
+        f64::from(COZY_EASE_IN.1),
+        f64::from(COZY_EASE_IN.2),
+        f64::from(COZY_EASE_IN.3),
+        t,
+    )
+}
 
 // Cozy v0.2.0 color tokens (`tunglt1810/cozy`: `tokens/cozy.tokens.json`).
 #[cfg(any(target_os = "macos", windows, test))]
@@ -384,7 +432,7 @@ impl OsNotifier {
         #[cfg(windows)]
         {
             let accessible = format_notice_accessibility_label(summary, body);
-            windows_impl::show_banner(summary, body, &accessible, None, self.theme_mode())
+            windows_impl::show_banner(summary, body, &accessible, None, None, self.theme_mode())
         }
 
         #[cfg(all(unix, not(target_os = "macos")))]
@@ -698,11 +746,17 @@ impl OsNotifier {
         {
             let (banner_title, body, accessible) =
                 format_pre_break_banner_copy_localized(break_type, title, locale);
+            let actions = BannerActions {
+                controls,
+                held,
+                labels: pre_break_button_labels(locale, controls.postpone_secs),
+            };
             windows_impl::show_banner(
                 &banner_title,
                 &body,
                 &accessible,
                 Some(countdown),
+                Some(&actions),
                 self.theme_mode(),
             )
         }
@@ -767,6 +821,8 @@ impl OsNotifier {
     pub fn take_commands(&self) -> Vec<BannerCommand> {
         #[cfg(target_os = "macos")]
         macos_impl::reconcile_hover();
+        #[cfg(windows)]
+        windows_impl::reconcile_hover();
         std::mem::take(
             &mut *BANNER_COMMANDS
                 .lock()
@@ -2255,38 +2311,46 @@ mod windows_impl {
         DWMWCP_ROUND, DwmSetWindowAttribute,
     };
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
-        CreatePen, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER, DT_EDITCONTROL,
-        DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
-        DeleteObject, DrawTextW, EndPaint, FillRect, GetDC, GetMonitorInfoW, GetStockObject,
-        GetTextMetricsW, HDC, HFONT, InvalidateRect, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-        MonitorFromPoint, NULL_BRUSH, PAINTSTRUCT, PS_INSIDEFRAME, PS_SOLID, Rectangle, ReleaseDC,
-        RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, SetViewportOrgEx, TEXTMETRICW,
-        TRANSPARENT,
+        BS_SOLID, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
+        CreateFontIndirectW, CreatePen, CreateSolidBrush, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_CENTER,
+        DT_EDITCONTROL, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
+        DeleteDC, DeleteObject, DrawTextW, EndPaint, ExtCreatePen, FillRect, GetDC,
+        GetMonitorInfoW, GetStockObject, GetTextMetricsW, HDC, HFONT, InvalidateRect, LOGBRUSH,
+        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, NULL_BRUSH, PAINTSTRUCT,
+        PS_ENDCAP_ROUND, PS_GEOMETRIC, PS_INSIDEFRAME, PS_JOIN_ROUND, PS_SOLID, Polyline,
+        Rectangle, ReleaseDC, RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
+        TEXTMETRICW, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+    use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
     use windows_sys::Win32::UI::HiDpi::{
         DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
         MDT_EFFECTIVE_DPI, SetThreadDpiAwarenessContext, SystemParametersInfoForDpi,
     };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CS_DROPSHADOW, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
-        DrawIconEx, GCL_STYLE, GetClientRect, GetCursorPos, HICON, HWND_TOPMOST, IDC_ARROW,
-        IMAGE_ICON, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW,
-        MA_NOACTIVATE, NONCLIENTMETRICSW, RegisterClassExW, SPI_GETCLIENTAREAANIMATION,
-        SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOACTIVATE, SWP_SHOWWINDOW, SetClassLongPtrW,
-        SetTimer, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, WM_ERASEBKGND,
-        WM_LBUTTONDOWN, WM_MOUSEACTIVATE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        DrawIconEx, GCL_STYLE, GetClientRect, GetCursorPos, GetWindowRect, HICON, HWND_TOPMOST,
+        IDC_ARROW, IMAGE_ICON, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LWA_ALPHA, LoadCursorW,
+        LoadImageW, MA_NOACTIVATE, NONCLIENTMETRICSW, RegisterClassExW, SPI_GETCLIENTAREAANIMATION,
+        SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SWP_SHOWWINDOW, SetClassLongPtrW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
+        SetWindowTextW, ShowWindow, SystemParametersInfoW, WM_ERASEBKGND, WM_LBUTTONDOWN,
+        WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     use super::banner_layout::{
         BADGE_GAP, BADGE_HEIGHT, BADGE_WIDTH, BANNER_WIDTH, ICON_SIZE, LINE_GAP, MIN_NOTICE_HEIGHT,
-        PAD_X, PAD_Y, PROGRESS_GAP, PROGRESS_H, TEXT_X,
+        PAD_X, PAD_Y, TEXT_X,
     };
     use super::{
-        BannerPalette, PreBreakCountdown, ProgressTimeline, compute_windows_banner_origin,
+        BANNER_SLIDE_IN_SECS, BANNER_SLIDE_OUT_SECS, BannerActions, BannerCommand, BannerPalette,
+        PreBreakCountdown, ProgressTimeline, border_progress_polyline, buttons_armed,
+        compute_windows_banner_origin, cozy_ease_in_t, cozy_ease_out_t, push_banner_command,
         resolve_dark_mode, rgb_to_bgr,
     };
     use crate::console::encode_wide_nul as wide_z;
@@ -2299,6 +2363,14 @@ mod windows_impl {
     const BODY_MAX_LINES: i32 = 2;
     const TITLE_FONT_WEIGHT: i32 = 600;
     const BADGE_FONT_WEIGHT: i32 = 700;
+    const BUTTON_HEIGHT: i32 = 32;
+    const BUTTON_RADIUS: i32 = 8;
+    const BUTTON_GAP: i32 = 8;
+    const MENU_GAP: i32 = 8;
+    const ROW_GAP: i32 = 12;
+    const RING_WIDTH: i32 = 3;
+    const DWM_CORNER_RADIUS: i32 = 8;
+    const SLIDE_OFFSET: i32 = 24;
     const PROGRESS_TIMER_ID: usize = 1;
     const PROGRESS_FRAME_MS: u32 = 16;
     const PERSONALIZE_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
@@ -2310,8 +2382,10 @@ mod windows_impl {
         border: COLORREF,
         title: COLORREF,
         body: COLORREF,
-        track: COLORREF,
         fill: COLORREF,
+        urgent_bg: COLORREF,
+        urgent_border: COLORREF,
+        urgent_text: COLORREF,
     }
 
     impl WinPalette {
@@ -2321,10 +2395,38 @@ mod windows_impl {
                 border: rgb_to_bgr(palette.border),
                 title: rgb_to_bgr(palette.title),
                 body: rgb_to_bgr(palette.body),
-                track: rgb_to_bgr(palette.track),
                 fill: rgb_to_bgr(palette.fill),
+                urgent_bg: rgb_to_bgr(palette.urgent_bg),
+                urgent_border: rgb_to_bgr(palette.urgent_border),
+                urgent_text: rgb_to_bgr(palette.urgent_text),
             }
         }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Hit {
+        Command(BannerCommand),
+        TogglePauseMenu,
+    }
+
+    struct ButtonSlot {
+        rect: RECT,
+        label: Vec<u16>,
+        primary: bool,
+        hit: Hit,
+    }
+
+    #[derive(Clone, Copy)]
+    enum SlideState {
+        Idle,
+        Entering {
+            started_at: Instant,
+            reduce_motion: bool,
+        },
+        Exiting {
+            started_at: Instant,
+            reduce_motion: bool,
+        },
     }
 
     static USER_DISMISSED: AtomicBool = AtomicBool::new(false);
@@ -2339,6 +2441,10 @@ mod windows_impl {
 
     const fn scale(value: i32, dpi: i32) -> i32 {
         value * dpi / BASE_DPI
+    }
+
+    const fn rect_contains_point(rect: RECT, x: i32, y: i32) -> bool {
+        x >= rect.left && x < rect.right && y >= rect.top && y < rect.bottom
     }
 
     unsafe fn fill_round_rect(
@@ -2470,20 +2576,33 @@ mod windows_impl {
         title_font: HFONT,
         body_font: HFONT,
         badge_font: HFONT,
+        button_font: HFONT,
         summary: Vec<u16>,
         body: Vec<u16>,
         badge_text: Vec<u16>,
         countdown: Option<PreBreakCountdown>,
+        actions: Option<BannerActions>,
+        menu_open: bool,
+        buttons: Vec<ButtonSlot>,
         timeline: Option<ProgressTimeline>,
         last_reduce_motion: bool,
+        last_held: bool,
+        ring_frozen: bool,
+        frozen_ratio: f64,
+        freeze_remaining_secs: Option<u64>,
+        last_ring_step: i32,
+        shown_at: Option<Instant>,
+        target_origin: (i32, i32),
+        slide: SlideState,
+        tracking_leave: bool,
+        hover_sent: bool,
+        pointer_seen: bool,
         timer_active: bool,
-        last_fill_w: i32,
         size: (i32, i32),
         icon_rect: RECT,
         title_rect: RECT,
         body_rect: RECT,
         badge_rect: RECT,
-        progress_track_rect: RECT,
     }
 
     impl Banner {
@@ -2509,7 +2628,7 @@ mod windows_impl {
             // SAFETY: the class is registered above and both strings are NUL-terminated.
             let hwnd = unsafe {
                 CreateWindowExW(
-                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                     class_name.as_ptr(),
                     window_title.as_ptr(),
                     WS_POPUP,
@@ -2561,20 +2680,33 @@ mod windows_impl {
                 title_font: ptr::null_mut(),
                 body_font: ptr::null_mut(),
                 badge_font: ptr::null_mut(),
+                button_font: ptr::null_mut(),
                 summary: Vec::new(),
                 body: Vec::new(),
                 badge_text: Vec::new(),
                 countdown: None,
+                actions: None,
+                menu_open: false,
+                buttons: Vec::new(),
                 timeline: None,
                 last_reduce_motion: false,
+                last_held: false,
+                ring_frozen: false,
+                frozen_ratio: 0.0,
+                freeze_remaining_secs: None,
+                last_ring_step: -1,
+                shown_at: None,
+                target_origin: (0, 0),
+                slide: SlideState::Idle,
+                tracking_leave: false,
+                hover_sent: false,
+                pointer_seen: false,
                 timer_active: false,
-                last_fill_w: -1,
                 size: (0, 0),
                 icon_rect: RECT::default(),
                 title_rect: RECT::default(),
                 body_rect: RECT::default(),
                 badge_rect: RECT::default(),
-                progress_track_rect: RECT::default(),
             })
         }
 
@@ -2596,6 +2728,18 @@ mod windows_impl {
             }
         }
 
+        fn sync_timer(&mut self, now: Instant) {
+            let animating_slide = !matches!(self.slide, SlideState::Idle);
+            let draining_ring = !self.last_reduce_motion
+                && !self.ring_frozen
+                && self.timeline.is_some_and(|tl| tl.ratio_at(now) > 0.0);
+            if animating_slide || draining_ring {
+                self.start_progress_timer();
+            } else {
+                self.stop_progress_timer();
+            }
+        }
+
         fn release_resources(&mut self) {
             // SAFETY: each handle is either null or owned by this banner and not selected into a DC.
             unsafe {
@@ -2608,6 +2752,9 @@ mod windows_impl {
                 if !self.badge_font.is_null() {
                     DeleteObject(self.badge_font);
                 }
+                if !self.button_font.is_null() {
+                    DeleteObject(self.button_font);
+                }
                 if !self.icon.is_null() {
                     DestroyIcon(self.icon);
                 }
@@ -2615,6 +2762,7 @@ mod windows_impl {
             self.title_font = ptr::null_mut();
             self.body_font = ptr::null_mut();
             self.badge_font = ptr::null_mut();
+            self.button_font = ptr::null_mut();
             self.icon = ptr::null_mut();
         }
 
@@ -2645,6 +2793,7 @@ mod windows_impl {
             self.title_font = message_font(dpi, Some(TITLE_FONT_WEIGHT), 108);
             self.body_font = message_font(dpi, None, 96);
             self.badge_font = message_font(dpi, Some(BADGE_FONT_WEIGHT), 112);
+            self.button_font = message_font(dpi, Some(TITLE_FONT_WEIGHT), 92);
             let icon_px = scale(ICON_SIZE, dpi);
             // SAFETY: the resource ID is a valid `MAKEINTRESOURCEW` value. Test executables have
             // no icon resource and get null, so the banner draws text only.
@@ -2696,6 +2845,40 @@ mod windows_impl {
             scale(logical, self.dpi)
         }
 
+        fn push_button_row(&mut self, y: i32, entries: Vec<(String, bool, Hit)>) {
+            let count = i32::try_from(entries.len()).unwrap_or(0);
+            if count <= 0 {
+                return;
+            }
+            let pad_x = scale(PAD_X, self.dpi);
+            let gap = scale(BUTTON_GAP, self.dpi);
+            let btn_h = scale(BUTTON_HEIGHT, self.dpi);
+            let width = scale(BANNER_WIDTH, self.dpi);
+            let inner_w = width - pad_x * 2;
+            let btn_w = (inner_w - gap * (count - 1)) / count;
+            let last_idx = entries.len() - 1;
+            for (idx, (text, primary, hit)) in entries.into_iter().enumerate() {
+                let idx_i32 = i32::try_from(idx).unwrap_or(0);
+                let left = pad_x + (btn_w + gap) * idx_i32;
+                let right = if idx == last_idx {
+                    width - pad_x
+                } else {
+                    left + btn_w
+                };
+                self.buttons.push(ButtonSlot {
+                    rect: RECT {
+                        left,
+                        top: y,
+                        right,
+                        bottom: y + btn_h,
+                    },
+                    label: text.encode_utf16().collect(),
+                    primary,
+                    hit,
+                });
+            }
+        }
+
         fn layout(&mut self) {
             let dpi = self.dpi;
             let has_countdown = self.countdown.is_some();
@@ -2714,16 +2897,66 @@ mod windows_impl {
             let icon = scale(ICON_SIZE, dpi);
             let badge_w = scale(BADGE_WIDTH, dpi);
             let badge_h = scale(BADGE_HEIGHT, dpi);
-            let progress_h = scale(PROGRESS_H, dpi).max(2);
-            let progress_gap = scale(PROGRESS_GAP, dpi);
+            let btn_h = scale(BUTTON_HEIGHT, dpi);
+            let row_gap = scale(ROW_GAP, dpi);
+            let menu_gap = scale(MENU_GAP, dpi);
             let text_block_h = title_h + gap + body_h;
             let row_h = text_block_h
                 .max(icon)
                 .max(if has_countdown { badge_h } else { 0 });
 
+            self.buttons.clear();
+            let active_actions = if has_countdown {
+                self.actions.as_ref().filter(|a| a.controls.any()).cloned()
+            } else {
+                None
+            };
+
             let width = scale(BANNER_WIDTH, dpi);
-            let (height, row_top) = if has_countdown {
-                (pad_y + row_h + progress_gap + progress_h + pad_y, pad_y)
+            let (height, row_top) = if let Some(actions) = active_actions {
+                let row_top = pad_y;
+                let btn_top = row_top + row_h + row_gap;
+                let mut row = Vec::new();
+                if let Some(text) = &actions.labels.postpone {
+                    row.push((text.clone(), true, Hit::Command(BannerCommand::Postpone)));
+                }
+                if actions.controls.can_skip {
+                    row.push((
+                        actions.labels.skip.to_owned(),
+                        false,
+                        Hit::Command(BannerCommand::Skip),
+                    ));
+                }
+                if actions.controls.can_pause {
+                    let arrow = if self.menu_open { "\u{25B4}" } else { "\u{25BE}" };
+                    row.push((
+                        format!("{} {arrow}", actions.labels.pause),
+                        false,
+                        Hit::TogglePauseMenu,
+                    ));
+                }
+                self.push_button_row(btn_top, row);
+                let mut bottom = btn_top + btn_h;
+                if self.menu_open && actions.controls.can_pause {
+                    let menu_top = bottom + menu_gap;
+                    let menu_entries = [
+                        (actions.labels.pause_30m, Some(30)),
+                        (actions.labels.pause_1h, Some(60)),
+                        (actions.labels.pause_until_enabled, None),
+                    ]
+                    .into_iter()
+                    .map(|(text, minutes)| {
+                        (
+                            text.to_owned(),
+                            false,
+                            Hit::Command(BannerCommand::Pause { minutes }),
+                        )
+                    })
+                    .collect();
+                    self.push_button_row(menu_top, menu_entries);
+                    bottom = menu_top + btn_h;
+                }
+                (bottom + pad_y, row_top)
             } else {
                 let h = (pad_y * 2 + row_h).max(scale(MIN_NOTICE_HEIGHT, dpi));
                 (h, (h - row_h) / 2)
@@ -2764,16 +2997,94 @@ mod windows_impl {
                     right: badge_left + badge_w,
                     bottom: badge_top + badge_h,
                 };
-                let track_top = height - pad_y - progress_h;
-                self.progress_track_rect = RECT {
-                    left: pad_x,
-                    top: track_top,
-                    right: width - pad_x,
-                    bottom: track_top + progress_h,
-                };
             } else {
                 self.badge_rect = RECT::default();
-                self.progress_track_rect = RECT::default();
+            }
+        }
+
+        fn hover_holds(&self) -> bool {
+            self.countdown.is_some() && self.actions.as_ref().is_some_and(|a| a.controls.any())
+        }
+
+        fn is_armed(&self) -> bool {
+            self.shown_at.is_some_and(|at| {
+                buttons_armed(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
+            })
+        }
+
+        fn current_ring_ratio(&self, now: Instant) -> f64 {
+            if self.last_reduce_motion {
+                return self
+                    .countdown
+                    .map_or(0.0, PreBreakCountdown::progress_ratio);
+            }
+            if self.ring_frozen {
+                return self.frozen_ratio;
+            }
+            self.timeline.map_or_else(
+                || {
+                    self.countdown
+                        .map_or(0.0, PreBreakCountdown::progress_ratio)
+                },
+                |tl| tl.ratio_at(now),
+            )
+        }
+
+        fn freeze_ring(&mut self) {
+            self.frozen_ratio = self.current_ring_ratio(Instant::now());
+            self.timeline = None;
+            self.ring_frozen = true;
+        }
+
+        fn resume_ring(&mut self, countdown: PreBreakCountdown) {
+            let ratio = self.frozen_ratio.clamp(0.0, 1.0);
+            #[expect(clippy::cast_precision_loss, reason = "total_secs fits comfortably in f64")]
+            let duration_secs = ratio * (countdown.total_secs as f64);
+            self.timeline = Some(ProgressTimeline {
+                started_at: Instant::now(),
+                start_ratio: ratio,
+                duration_secs,
+                total_secs: countdown.total_secs,
+                last_remaining_secs: countdown.remaining_secs,
+            });
+            self.ring_frozen = false;
+        }
+
+        fn set_pointer_hold(&mut self, hold: bool) {
+            if self.last_reduce_motion {
+                return;
+            }
+            if hold {
+                self.freeze_remaining_secs = self.countdown.map(|c| c.remaining_secs);
+                if !self.ring_frozen {
+                    self.freeze_ring();
+                }
+            } else {
+                self.freeze_remaining_secs = None;
+                if self.ring_frozen
+                    && !self.last_held
+                    && let Some(cd) = self.countdown
+                {
+                    self.resume_ring(cd);
+                }
+            }
+            self.sync_timer(Instant::now());
+        }
+
+        fn sync_hover_hold(&mut self, inside: bool) {
+            let want = (inside || self.menu_open) && self.hover_holds();
+            if self.hover_sent == want {
+                return;
+            }
+            self.hover_sent = want;
+            push_banner_command(BannerCommand::Hold(want));
+            self.set_pointer_hold(want);
+        }
+
+        fn set_alpha(&self, alpha: u8) {
+            // SAFETY: `self.hwnd` is a layered window created with `WS_EX_LAYERED`.
+            unsafe {
+                SetLayeredWindowAttributes(self.hwnd, 0, alpha, LWA_ALPHA);
             }
         }
 
@@ -2783,6 +3094,7 @@ mod windows_impl {
             body: &str,
             accessible_label: &str,
             countdown: Option<PreBreakCountdown>,
+            actions: Option<&BannerActions>,
             theme_mode: ThemeMode,
         ) -> Result<(), PlatformError> {
             let mut cursor = POINT { x: 0, y: 0 };
@@ -2805,20 +3117,47 @@ mod windows_impl {
             unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
             let dpi = i32::try_from(dpi_x).unwrap_or(BASE_DPI);
 
+            if matches!(self.slide, SlideState::Exiting { .. }) {
+                self.slide = SlideState::Idle;
+                self.set_alpha(255);
+            }
+
             let summary: Vec<u16> = summary.encode_utf16().collect();
             let body: Vec<u16> = body.encode_utf16().collect();
             let summary_changed = self.summary != summary;
             let body_changed = self.body != body;
             let mode_changed = self.countdown.is_some() != countdown.is_some();
             let dpi_changed = self.dpi != dpi;
+            let actions_changed = self.actions.as_ref() != actions;
             // SAFETY: `self.hwnd` is the live banner window.
             let was_visible = unsafe { IsWindowVisible(self.hwnd) } != 0;
             let reduce_motion = windows_reduce_motion();
+            let held = actions.is_some_and(|a| a.held);
             self.summary = summary;
             self.body = body;
             self.countdown = countdown;
-            self.badge_text =
-                countdown.map_or_else(Vec::new, |cd| cd.badge_text().encode_utf16().collect());
+            if actions_changed {
+                self.actions = actions.cloned();
+            }
+            if !was_visible || !actions.is_some_and(|a| a.controls.can_pause) {
+                self.menu_open = false;
+            }
+            if !was_visible {
+                self.tracking_leave = false;
+                self.hover_sent = false;
+                self.pointer_seen = false;
+                self.ring_frozen = false;
+                self.freeze_remaining_secs = None;
+                self.last_ring_step = -1;
+            }
+            self.badge_text = countdown.map_or_else(Vec::new, |cd| {
+                let text = if held {
+                    format!("\u{23F8} {}", cd.badge_text())
+                } else {
+                    cd.badge_text()
+                };
+                text.encode_utf16().collect()
+            });
             if !was_visible || summary_changed || body_changed || mode_changed {
                 let a11y_title = wide_z(accessible_label);
                 // SAFETY: `self.hwnd` is live and `a11y_title` is NUL-terminated UTF-16.
@@ -2831,16 +3170,30 @@ mod windows_impl {
             if self.dark != Some(dark) {
                 self.apply_theme(dark);
             }
-            if !was_visible || body_changed || mode_changed || dpi_changed {
+            if !was_visible || body_changed || mode_changed || dpi_changed || actions_changed {
                 self.layout();
             }
 
+            let now = Instant::now();
+            self.last_held = held;
             if let Some(cd) = countdown {
+                // A falling countdown while hovered means the 60s hold cap expired in the scheduler.
+                if self
+                    .freeze_remaining_secs
+                    .is_some_and(|secs| cd.remaining_secs < secs)
+                {
+                    self.freeze_remaining_secs = None;
+                }
                 if reduce_motion {
                     self.timeline = None;
-                    self.stop_progress_timer();
+                    self.ring_frozen = false;
+                } else if held || self.freeze_remaining_secs.is_some() {
+                    if !self.ring_frozen {
+                        self.freeze_ring();
+                    }
+                } else if self.ring_frozen {
+                    self.resume_ring(cd);
                 } else {
-                    let now = Instant::now();
                     let force_restart = !was_visible || mode_changed || self.last_reduce_motion;
                     let _ = ProgressTimeline::update_or_restart(
                         &mut self.timeline,
@@ -2848,15 +3201,11 @@ mod windows_impl {
                         cd,
                         force_restart,
                     );
-                    if self.timeline.is_some_and(|tl| tl.ratio_at(now) > 0.0) {
-                        self.start_progress_timer();
-                    } else {
-                        self.stop_progress_timer();
-                    }
                 }
             } else {
                 self.timeline = None;
-                self.stop_progress_timer();
+                self.ring_frozen = false;
+                self.freeze_remaining_secs = None;
             }
             self.last_reduce_motion = reduce_motion;
 
@@ -2866,46 +3215,174 @@ mod windows_impl {
                 self.size,
                 scale(MARGIN, self.dpi),
             );
-            let show_flag = if was_visible { 0 } else { SWP_SHOWWINDOW };
-            // SAFETY: `self.hwnd` is the live banner window. `SWP_NOACTIVATE` keeps the
-            // foreground app focused.
+            self.target_origin = (x, y);
+            if !was_visible {
+                self.set_alpha(0);
+                let start_y = if reduce_motion {
+                    y
+                } else {
+                    y - scale(SLIDE_OFFSET, self.dpi)
+                };
+                // SAFETY: `self.hwnd` is the live banner window. `SWP_NOACTIVATE` keeps the
+                // foreground app focused.
+                unsafe {
+                    SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        x,
+                        start_y,
+                        self.size.0,
+                        self.size.1,
+                        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                    );
+                }
+                self.shown_at = Some(now);
+                self.slide = SlideState::Entering {
+                    started_at: now,
+                    reduce_motion,
+                };
+            } else {
+                let flags = if matches!(self.slide, SlideState::Entering { .. }) {
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER
+                } else {
+                    SWP_NOACTIVATE
+                };
+                // SAFETY: `self.hwnd` is the live banner window.
+                unsafe {
+                    SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        x,
+                        y,
+                        self.size.0,
+                        self.size.1,
+                        flags,
+                    );
+                }
+                // SAFETY: `self.hwnd` is the live banner window.
+                unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
+            }
+            self.sync_timer(now);
+            Ok(())
+        }
+
+        fn relayout_and_resize(&mut self) {
+            self.layout();
+            let flags = if matches!(self.slide, SlideState::Entering { .. }) {
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER
+            } else {
+                SWP_NOACTIVATE
+            };
+            // SAFETY: `self.hwnd` is the live banner window.
             unsafe {
                 SetWindowPos(
                     self.hwnd,
                     HWND_TOPMOST,
-                    x,
-                    y,
+                    self.target_origin.0,
+                    self.target_origin.1,
                     self.size.0,
                     self.size.1,
-                    SWP_NOACTIVATE | show_flag,
+                    flags,
                 );
+                InvalidateRect(self.hwnd, ptr::null(), 0);
             }
-            if was_visible {
-                // SAFETY: `self.hwnd` is the live banner window.
-                unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
-            }
-            Ok(())
         }
 
-        fn paint(&self, hdc: HDC, dirty: RECT) {
+        fn step_slide(&mut self, now: Instant) -> bool {
+            let slide = self.slide;
+            match slide {
+                SlideState::Idle => false,
+                SlideState::Entering {
+                    started_at,
+                    reduce_motion,
+                } => {
+                    let raw = (now.saturating_duration_since(started_at).as_secs_f64()
+                        / BANNER_SLIDE_IN_SECS)
+                        .clamp(0.0, 1.0);
+                    let eased = cozy_ease_out_t(raw);
+                    let alpha = (eased * 255.0).round().clamp(0.0, 255.0) as u8;
+                    self.set_alpha(alpha);
+                    if !reduce_motion {
+                        let offset = scale(SLIDE_OFFSET, self.dpi);
+                        let start_y = self.target_origin.1 - offset;
+                        let cur_y = start_y + (f64::from(offset) * eased).round() as i32;
+                        // SAFETY: `self.hwnd` is the live banner window.
+                        unsafe {
+                            SetWindowPos(
+                                self.hwnd,
+                                HWND_TOPMOST,
+                                self.target_origin.0,
+                                cur_y,
+                                0,
+                                0,
+                                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                            );
+                        }
+                    }
+                    if raw >= 1.0 {
+                        self.set_alpha(255);
+                        self.slide = SlideState::Idle;
+                    }
+                    false
+                }
+                SlideState::Exiting {
+                    started_at,
+                    reduce_motion,
+                } => {
+                    let raw = (now.saturating_duration_since(started_at).as_secs_f64()
+                        / BANNER_SLIDE_OUT_SECS)
+                        .clamp(0.0, 1.0);
+                    let eased = cozy_ease_in_t(raw);
+                    let alpha = ((1.0 - eased) * 255.0).round().clamp(0.0, 255.0) as u8;
+                    self.set_alpha(alpha);
+                    if !reduce_motion {
+                        let offset = scale(SLIDE_OFFSET, self.dpi);
+                        let cur_y =
+                            self.target_origin.1 - (f64::from(offset) * eased).round() as i32;
+                        // SAFETY: `self.hwnd` is the live banner window.
+                        unsafe {
+                            SetWindowPos(
+                                self.hwnd,
+                                HWND_TOPMOST,
+                                self.target_origin.0,
+                                cur_y,
+                                0,
+                                0,
+                                SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+                            );
+                        }
+                    }
+                    if raw >= 1.0 {
+                        self.stop_progress_timer();
+                        self.slide = SlideState::Idle;
+                        self.menu_open = false;
+                        self.buttons.clear();
+                        self.timeline = None;
+                        self.shown_at = None;
+                        self.ring_frozen = false;
+                        self.freeze_remaining_secs = None;
+                        self.tracking_leave = false;
+                        self.hover_sent = false;
+                        self.pointer_seen = false;
+                        // SAFETY: `self.hwnd` is hidden here rather than destroyed inside `wnd_proc`.
+                        unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+                        return true;
+                    }
+                    false
+                }
+            }
+        }
+
+        fn paint(&self, hdc: HDC, _dirty: RECT) {
             let mut client = RECT::default();
             // SAFETY: `self.hwnd` is the live banner window and `client` is writable storage.
             unsafe { GetClientRect(self.hwnd, &mut client) };
-            let track = self.progress_track_rect;
-            let progress_only = self.countdown.is_some()
-                && track.right > track.left
-                && track.bottom > track.top
-                && dirty.left >= track.left
-                && dirty.top >= track.top
-                && dirty.right <= track.right
-                && dirty.bottom <= track.bottom;
-            let area = if progress_only { track } else { client };
-            let width = area.right - area.left;
-            let height = area.bottom - area.top;
+            let width = client.right - client.left;
+            let height = client.bottom - client.top;
             if width <= 0 || height <= 0 {
                 return;
             }
-            // Double-buffer GDI draws so 60fps progress bar updates never flicker.
+            // Double-buffer GDI draws so 60fps border progress updates never flicker.
             // SAFETY: `hdc` comes from `BeginPaint` for `self.hwnd`, and every handle is released.
             unsafe {
                 let mem_dc = CreateCompatibleDC(hdc);
@@ -2916,12 +3393,8 @@ mod windows_impl {
                 };
                 if !mem_dc.is_null() && !mem_bmp.is_null() {
                     let prev_bmp = SelectObject(mem_dc, mem_bmp);
-                    SetViewportOrgEx(mem_dc, -area.left, -area.top, ptr::null_mut());
-                    self.paint_area(mem_dc, client, progress_only);
-                    BitBlt(
-                        hdc, area.left, area.top, width, height, mem_dc, area.left, area.top,
-                        SRCCOPY,
-                    );
+                    self.paint_surface(mem_dc, client);
+                    BitBlt(hdc, 0, 0, width, height, mem_dc, 0, 0, SRCCOPY);
                     SelectObject(mem_dc, prev_bmp);
                     DeleteObject(mem_bmp);
                     DeleteDC(mem_dc);
@@ -2929,54 +3402,81 @@ mod windows_impl {
                     if !mem_dc.is_null() {
                         DeleteDC(mem_dc);
                     }
-                    self.paint_area(hdc, client, progress_only);
+                    self.paint_surface(hdc, client);
                 }
             }
         }
 
-        fn paint_area(&self, hdc: HDC, client: RECT, progress_only: bool) {
-            if !progress_only {
-                self.paint_surface(hdc, client);
+        fn paint_border_progress(&self, hdc: HDC, client: RECT, cozy: BannerPalette, cd: PreBreakCountdown) {
+            let colors = WinPalette::from_cozy(cozy);
+            let ring_w = scale(RING_WIDTH, self.dpi).max(2);
+            let inset = ring_w / 2;
+            let base_w = (scale(3, self.dpi) / 2).max(1);
+            let corner_radius = if self.dwm_rounded {
+                scale(DWM_CORNER_RADIUS, self.dpi)
+            } else {
+                0
+            };
+            let left = client.left + inset;
+            let top = client.top + inset;
+            let right = (client.right - inset).max(left + 1);
+            let bottom = (client.bottom - inset).max(top + 1);
+
+            // SAFETY: `hdc` is a live GDI device context and every created GDI object is restored and freed.
+            unsafe {
+                let border_pen = CreatePen(PS_SOLID, base_w, colors.border);
+                let prev_pen = SelectObject(hdc, border_pen);
+                let prev_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                if corner_radius > 0 {
+                    let ellipse = corner_radius * 2;
+                    RoundRect(hdc, left, top, right, bottom, ellipse, ellipse);
+                } else {
+                    Rectangle(hdc, left, top, right, bottom);
+                }
+                SelectObject(hdc, prev_brush);
+                SelectObject(hdc, prev_pen);
+                DeleteObject(border_pen);
+            }
+
+            let ratio = self.current_ring_ratio(Instant::now());
+            let span_w = f64::from((right - left - 1).max(1));
+            let span_h = f64::from((bottom - top - 1).max(1));
+            let pts = border_progress_polyline(span_w, span_h, f64::from(corner_radius), ratio);
+            if pts.len() < 2 {
                 return;
             }
-            let colors = WinPalette::from_cozy(BannerPalette::for_dark(self.dark.unwrap_or(false)));
-            // SAFETY: `hdc` is a live GDI device context and the brush is deleted after use.
+            let ring_color = if cd.is_urgent() {
+                colors.urgent_border
+            } else {
+                colors.fill
+            };
+            let gdi_pts: Vec<POINT> = pts
+                .into_iter()
+                .map(|(px, py)| POINT {
+                    x: left + px.round() as i32,
+                    y: top + py.round() as i32,
+                })
+                .collect();
+            let lb = LOGBRUSH {
+                lbStyle: BS_SOLID,
+                lbColor: ring_color,
+                lbHatch: 0,
+            };
+            let pen_style =
+                (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND).unsigned_abs();
+            // SAFETY: `hdc` is a live GDI device context; `gdi_pts` stays valid across `Polyline`.
             unsafe {
-                let background = CreateSolidBrush(colors.surface);
-                FillRect(hdc, &self.progress_track_rect, background);
-                DeleteObject(background);
-            }
-            self.paint_progress(hdc, &colors);
-        }
-
-        fn progress_fill_width(&self, now: Instant) -> i32 {
-            let track_w = self.progress_track_rect.right - self.progress_track_rect.left;
-            let ratio = self.countdown.map_or(0.0, |cd| {
-                self.timeline
-                    .map_or_else(|| cd.progress_ratio(), |tl| tl.ratio_at(now))
-            });
-            (f64::from(track_w) * ratio).round() as i32
-        }
-
-        fn paint_progress(&self, hdc: HDC, colors: &WinPalette) {
-            let track = self.progress_track_rect;
-            let track_w = track.right - track.left;
-            let track_h = track.bottom - track.top;
-            if track_w <= 0 || track_h <= 0 {
-                return;
-            }
-            // SAFETY: `hdc` is a live GDI device context and every handle is owned or restored.
-            unsafe {
-                fill_round_rect(hdc, track, track_h, colors.track, colors.track, 1);
-
-                let fill_w = self.progress_fill_width(Instant::now());
-                if fill_w > 0 {
-                    let fill_rect = RECT {
-                        right: (track.left + fill_w).min(track.right),
-                        ..track
-                    };
-                    let radius = track_h.min(fill_w);
-                    fill_round_rect(hdc, fill_rect, radius, colors.fill, colors.fill, 1);
+                let ring_pen =
+                    ExtCreatePen(pen_style, ring_w.unsigned_abs(), &lb, 0, ptr::null());
+                if !ring_pen.is_null() {
+                    let prev_pen = SelectObject(hdc, ring_pen);
+                    Polyline(
+                        hdc,
+                        gdi_pts.as_ptr(),
+                        i32::try_from(gdi_pts.len()).unwrap_or(i32::MAX),
+                    );
+                    SelectObject(hdc, prev_pen);
+                    DeleteObject(ring_pen);
                 }
             }
         }
@@ -2992,7 +3492,7 @@ mod windows_impl {
                 FillRect(hdc, &client, background);
                 DeleteObject(background);
 
-                if !self.dwm_rounded {
+                if self.countdown.is_none() && !self.dwm_rounded {
                     let border_w = scale(1, self.dpi).max(1);
                     let border_pen = CreatePen(PS_INSIDEFRAME, border_w, colors.border);
                     let prev_pen = SelectObject(hdc, border_pen);
@@ -3055,7 +3555,38 @@ mod windows_impl {
                         DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
                     );
 
-                    self.paint_progress(hdc, &colors);
+                    if !self.buttons.is_empty() {
+                        let btn_radius = scale(BUTTON_RADIUS, self.dpi) * 2;
+                        let pad_h = scale(4, self.dpi);
+                        SelectObject(hdc, self.button_font);
+                        for button in &self.buttons {
+                            let (bg, border, fg) = if button.primary {
+                                (colors.urgent_bg, colors.urgent_border, colors.urgent_text)
+                            } else {
+                                (colors.surface, colors.border, colors.title)
+                            };
+                            fill_round_rect(hdc, button.rect, btn_radius, bg, border, border_w);
+                            let mut text_rect = RECT {
+                                left: button.rect.left + pad_h,
+                                top: button.rect.top,
+                                right: (button.rect.right - pad_h).max(button.rect.left + pad_h),
+                                bottom: button.rect.bottom,
+                            };
+                            SetTextColor(hdc, fg);
+                            draw_text(
+                                hdc,
+                                &button.label,
+                                &mut text_rect,
+                                DT_SINGLELINE
+                                    | DT_CENTER
+                                    | DT_VCENTER
+                                    | DT_END_ELLIPSIS
+                                    | DT_NOPREFIX,
+                            );
+                        }
+                    }
+
+                    self.paint_border_progress(hdc, client, cozy, cd);
                 }
                 SelectObject(hdc, previous);
             }
@@ -3081,20 +3612,84 @@ mod windows_impl {
     ) -> LRESULT {
         match msg {
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
-            WM_LBUTTONDOWN => {
-                USER_DISMISSED.store(true, Ordering::Release);
+            WM_MOUSEMOVE => {
                 BANNER.with(|slot| {
                     if let Ok(mut guard) = slot.try_borrow_mut()
                         && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
                     {
-                        banner.stop_progress_timer();
+                        if matches!(banner.slide, SlideState::Exiting { .. }) {
+                            return;
+                        }
+                        if !banner.tracking_leave {
+                            let mut tme = TRACKMOUSEEVENT {
+                                cbSize: size_u32::<TRACKMOUSEEVENT>(),
+                                dwFlags: TME_LEAVE,
+                                hwndTrack: hwnd,
+                                dwHoverTime: 0,
+                            };
+                            // SAFETY: `hwnd` is the live window and `tme.cbSize` is initialized.
+                            banner.tracking_leave = unsafe { TrackMouseEvent(&mut tme) } != 0;
+                        }
+                        banner.pointer_seen = true;
+                        banner.sync_hover_hold(true);
                     }
                 });
-                // Hide only: `DestroyWindow` here would free the window while it dispatches.
-                // SAFETY: `hwnd` is the live banner window that received this message.
-                unsafe {
-                    KillTimer(hwnd, PROGRESS_TIMER_ID);
-                    ShowWindow(hwnd, SW_HIDE);
+                0
+            }
+            WM_MOUSELEAVE => {
+                BANNER.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut()
+                        && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
+                    {
+                        banner.tracking_leave = false;
+                        banner.sync_hover_hold(false);
+                    }
+                });
+                0
+            }
+            WM_LBUTTONDOWN => {
+                let x = i32::from((lparam & 0xFFFF) as i16);
+                let y = i32::from(((lparam >> 16) & 0xFFFF) as i16);
+                let mut hide_notice = false;
+                BANNER.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut()
+                        && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
+                    {
+                        if matches!(banner.slide, SlideState::Exiting { .. }) {
+                            return;
+                        }
+                        if banner.countdown.is_none() {
+                            USER_DISMISSED.store(true, Ordering::Release);
+                            banner.stop_progress_timer();
+                            hide_notice = true;
+                            return;
+                        }
+                        if !banner.is_armed() {
+                            return;
+                        }
+                        let hit = banner
+                            .buttons
+                            .iter()
+                            .find(|btn| rect_contains_point(btn.rect, x, y))
+                            .map(|btn| btn.hit);
+                        match hit {
+                            Some(Hit::Command(cmd)) => push_banner_command(cmd),
+                            Some(Hit::TogglePauseMenu) => {
+                                banner.menu_open = !banner.menu_open;
+                                banner.relayout_and_resize();
+                                banner.sync_hover_hold(true);
+                            }
+                            None => {}
+                        }
+                    }
+                });
+                if hide_notice {
+                    // Hide only: `DestroyWindow` here would free the window while it dispatches.
+                    // SAFETY: `hwnd` is the live banner window that received this message.
+                    unsafe {
+                        KillTimer(hwnd, PROGRESS_TIMER_ID);
+                        ShowWindow(hwnd, SW_HIDE);
+                    }
                 }
                 0
             }
@@ -3104,18 +3699,18 @@ mod windows_impl {
                         && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
                     {
                         let now = Instant::now();
-                        let fill_w = banner.progress_fill_width(now);
-                        if fill_w != banner.last_fill_w {
-                            banner.last_fill_w = fill_w;
-                            let track = banner.progress_track_rect;
-                            // SAFETY: `hwnd` is the live banner window and `track` is a client rect.
-                            unsafe { InvalidateRect(hwnd, &track, 0) };
+                        if banner.step_slide(now) {
+                            return;
                         }
-                        let still_running =
-                            banner.timeline.is_some_and(|tl| tl.ratio_at(now) > 0.0);
-                        if !still_running {
-                            banner.stop_progress_timer();
+                        if !banner.last_reduce_motion && !banner.ring_frozen {
+                            let step = (banner.current_ring_ratio(now) * 1000.0).round() as i32;
+                            if step != banner.last_ring_step {
+                                banner.last_ring_step = step;
+                                // SAFETY: `hwnd` is the live banner window.
+                                unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                            }
                         }
+                        banner.sync_timer(now);
                     }
                 });
                 0
@@ -3150,6 +3745,34 @@ mod windows_impl {
         }
     }
 
+    pub(super) fn reconcile_hover() {
+        BANNER.with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut()
+                && let Some(banner) = guard.as_mut()
+            {
+                if !(banner.pointer_seen || banner.hover_sent)
+                    || matches!(banner.slide, SlideState::Exiting { .. })
+                {
+                    return;
+                }
+                // SAFETY: `banner.hwnd` is live and `cursor`/`rect` are writable storage.
+                let visible = unsafe { IsWindowVisible(banner.hwnd) } != 0;
+                if !visible {
+                    return;
+                }
+                let mut cursor = POINT { x: 0, y: 0 };
+                let mut rect = RECT::default();
+                // SAFETY: both pointers are valid writable storage for this live window.
+                let ok = unsafe {
+                    GetCursorPos(&mut cursor) != 0 && GetWindowRect(banner.hwnd, &mut rect) != 0
+                };
+                if ok {
+                    banner.sync_hover_hold(rect_contains_point(rect, cursor.x, cursor.y));
+                }
+            }
+        });
+    }
+
     fn clear_banner() {
         let banner = BANNER.with(|slot| slot.try_borrow_mut().ok().and_then(|mut g| g.take()));
         drop(banner);
@@ -3160,11 +3783,15 @@ mod windows_impl {
         body: &str,
         accessible_label: &str,
         countdown: Option<PreBreakCountdown>,
+        actions: Option<&BannerActions>,
         theme_mode: ThemeMode,
     ) -> Result<(), PlatformError> {
-        if USER_DISMISSED.load(Ordering::Acquire) {
+        if countdown.is_none() && USER_DISMISSED.load(Ordering::Acquire) {
             clear_banner();
             return Ok(());
+        }
+        if countdown.is_some() {
+            USER_DISMISSED.store(false, Ordering::Release);
         }
         let _dpi_scope = DpiScope::per_monitor();
         BANNER.with(|slot| {
@@ -3175,14 +3802,46 @@ mod windows_impl {
                 *guard = Some(Banner::new()?);
             }
             guard.as_mut().map_or(Ok(()), |banner| {
-                banner.show_or_update(summary, body, accessible_label, countdown, theme_mode)
+                banner.show_or_update(
+                    summary,
+                    body,
+                    accessible_label,
+                    countdown,
+                    actions,
+                    theme_mode,
+                )
             })
         })
     }
 
     pub(super) fn dismiss() {
         USER_DISMISSED.store(false, Ordering::Release);
-        clear_banner();
+        let animated = BANNER.with(|slot| {
+            let Ok(mut guard) = slot.try_borrow_mut() else {
+                return false;
+            };
+            let Some(banner) = guard.as_mut() else {
+                return true;
+            };
+            if matches!(banner.slide, SlideState::Exiting { .. }) {
+                return true;
+            }
+            // SAFETY: `banner.hwnd` is the live banner window.
+            if unsafe { IsWindowVisible(banner.hwnd) } == 0 {
+                return false;
+            }
+            banner.tracking_leave = false;
+            banner.hover_sent = false;
+            banner.slide = SlideState::Exiting {
+                started_at: Instant::now(),
+                reduce_motion: windows_reduce_motion(),
+            };
+            banner.start_progress_timer();
+            true
+        });
+        if !animated {
+            clear_banner();
+        }
     }
 }
 
@@ -3699,6 +4358,24 @@ mod tests {
         assert!((last.0 - w / 2.0).abs() < 1e-6 && last.1.abs() < 1e-6);
 
         assert!(border_progress_polyline(w, h, r, 0.0).is_empty());
+
+        let square_full = border_progress_polyline(w, h, 0.0, 1.0);
+        assert_eq!(square_full.first(), Some(&(w / 2.0, 0.0)));
+        assert!((polyline_length(&square_full) - 2.0 * (w + h)).abs() < 1e-6);
+
+        let square_quarter = border_progress_polyline(w, h, 0.0, 0.25);
+        assert!((polyline_length(&square_quarter) - 0.5 * (w + h)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cozy_easing_curves_respect_endpoints_and_shape() {
+        assert_eq!(cozy_ease_out_t(0.0), 0.0);
+        assert_eq!(cozy_ease_out_t(1.0), 1.0);
+        assert!(cozy_ease_out_t(0.5) > 0.5);
+
+        assert_eq!(cozy_ease_in_t(0.0), 0.0);
+        assert_eq!(cozy_ease_in_t(1.0), 1.0);
+        assert!(cozy_ease_in_t(0.5) < 0.5);
     }
 
     #[test]

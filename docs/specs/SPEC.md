@@ -98,7 +98,7 @@ When both `short_breaks` and `long_breaks` are empty, `BreakQueue::from_config` 
 
 - `Start`: Initial state before the first timer starts.
 - `Waiting`: Daemon counts down to the pre-break warning time. `Scheduler` rounds remaining countdown seconds up so the tray matches the pre-break banner.
-- `PreBreak`: Daemon shows a pre-break notification that counts down each second for `pre_break_warning_secs` (default 10 seconds), then launches the break overlay and dismisses the notification.
+- `PreBreak`: Daemon shows a pre-break notification that counts down each second for `pre_break_warning_secs` (default 10 seconds), then launches the break overlay and dismisses the notification. `NotifyPreBreak` carries `PreBreakControls` and `held`. `Scheduler` accepts `PreBreakPostpone`, `PreBreakSkip`, `PreBreakPause`, and `PreBreakHold` only in `PreBreak`, re-checks protection rules on arrival, and ignores banner commands in any other state. `PreBreakHold` pauses the countdown for up to `PRE_BREAK_HOLD_MAX_MS` (`60_000` ms) shared across pointer holds in one `PreBreak` cycle, and is ignored when `PreBreakControls` hides all buttons.
 - `Break`: Daemon shows the break overlay for the exercise duration. The overlay subprocess reports when its window becomes visible and starts its countdown and animations together. `Scheduler` extends the fallback deadline during overlay startup and aligns it when the overlay becomes visible. This grace period prevents the daemon from closing the overlay before its countdown ends.
 - `Stopped`: Daemon pauses by user request or because no valid exercises exist.
 - `Resting`: Daemon pauses because the user is idle or the computer suspended.
@@ -128,10 +128,10 @@ Every event handler runs synchronously and returns a list of `SchedulerAction` v
 
 ## 6. Break Protections
 
-- `strict_break`: When `true`, `Scheduler` rejects `Skipped`, the overlay hides the Skip button, and the tray locks controls during `PreBreak` and `Break`.
-- `allow_postpone`: When `true`, the user can delay the break by `postpone_duration_secs` (default 300 seconds) without advancing `BreakQueue`.
-- `Skip`: When permitted, `Scheduler` advances `BreakQueue`, closes the overlay, and skips the post-break chime.
-- `shortcut_disable_secs`: During the first seconds of `Break` (default 2 seconds), `Scheduler` and the overlay reject `Skipped` and `Postponed` to prevent accidental key presses.
+- `strict_break`: When `true`, `Scheduler` rejects `Skipped` and all pre-break banner commands, the overlay hides the Skip button, the pre-break banner hides all three action buttons, and the tray locks controls during `PreBreak` and `Break`.
+- `allow_postpone`: Defaults to `true`. When `true`, the user can delay the break by `postpone_duration_secs` (default 300 seconds) from either the pre-break banner or the overlay without advancing `BreakQueue`. When `false`, both surfaces hide Postpone and `Scheduler` rejects `Postponed` and `PreBreakPostpone`.
+- `Skip`: When permitted, `Scheduler` advances `BreakQueue`, closes the overlay or dismisses the pre-break banner, and skips the post-break chime.
+- `shortcut_disable_secs`: During the first seconds of `Break` (default 2 seconds), `Scheduler` and the overlay reject `Skipped` and `Postponed` to prevent accidental key presses. On the pre-break banner, buttons accept clicks only after the 320ms entrance animation plus a 500ms arming delay (`820ms` total).
 
 ## 7. Automatic Policies
 
@@ -170,17 +170,17 @@ Gaming detection (`is_gaming_context`) combines zero-permission operating system
 ### 7.3 `LimitConsecutiveSkipping`
 
 1. `limit_consecutive_skips.enabled` defaults to `false` and `max_skips` defaults to `2`.
-2. Each accepted `Skip` or `Postpone` increments `consecutive_skips` by 1.
-3. When `enabled` is `true` and `consecutive_skips >= max_skips`, `Scheduler` disables both `Skip` and `Postpone` on the next break.
+2. Each accepted `Skip`, `Postpone`, `PreBreakSkip`, or `PreBreakPostpone` increments `consecutive_skips` by 1. `PreBreakPause` does not increment `consecutive_skips`.
+3. When `enabled` is `true` and `consecutive_skips >= max_skips`, `Scheduler` disables `Skip` and `Postpone` on the next break across both the overlay and the pre-break banner, while keeping the pre-break `Pause` button available.
 4. Completing a break resets `consecutive_skips` to 0.
 5. When `enabled` is `true` and `consecutive_skips > 0`, the overlay shows a status note with the skip count.
 
 ## 8. Configuration and Session Persistence
 
-The application stores configuration in `config.toml` with `schema_version = 1`.
+The application stores configuration in `config.toml` with `schema_version = 2`.
 `Config::validate` validates:
 
-- `schema_version` equals 1.
+- `schema_version` equals 2.
 - Break intervals, break durations, `postpone_duration_secs`, and `smart_pause.idle_threshold_secs` are at least 1.
 - `pre_break_warning_secs` is less than `short_break_interval_secs`.
 - `fade_in_ms` allows `0` to disable the overlay fade-in animation.
@@ -189,6 +189,7 @@ The application stores configuration in `config.toml` with `schema_version = 1`.
 - Every `BreakSpec` has a non-empty name and positive overrides.
 
 When `config.toml` is missing or invalid, `Config::load_or_default` returns `Config::default()` so the daemon still starts.
+When `Config::from_toml_str` reads a `schema_version = 1` configuration, it sets `allow_postpone = true` and upgrades `schema_version` to `2` in memory. On startup, the daemon calls `Config::migrate_file` to rewrite `schema_version = 1` files to `schema_version = 2` once. If that file write fails, the daemon logs a warning to stderr and continues with the in-memory migrated configuration.
 `Config` stores `theme` (`system`, `light`, or `dark`) with default `system`.
 When `config.toml` omits `theme`, `Config` defaults `theme` to `system` without increasing `schema_version`.
 `Config` stores `language` (`system`, `en`, or `vi`, with `auto` accepted as an alias for `system`) with default `system`.
@@ -219,14 +220,17 @@ When the user changes `Launch at login (startup)`, the Settings window saves `co
 Each chime uses a smooth attack and exponential decay envelope to prevent clicks.
 Volume clamps to 0 through 100, and volume 0 produces a valid silent WAV buffer.
 `sye-platform` plays the buffer without blocking via `pw-play`, `paplay`, or `aplay` on Linux, `afplay` on macOS, and `PlaySoundW` on Windows.
-On macOS, `OsNotifier` shows a lazy non-activating Cozy `NSPanel` banner in the top-right corner of the active display (`16px` margin, `16px` continuous corner radius) with a 260ms Cozy ease-out fade-in (`cubic-bezier(0.22, 1, 0.36, 1)`) and destroys the panel on dismissal.
-On Windows, `OsNotifier` shows a lazy per-monitor-DPI-aware, topmost, non-activating Win32 popup banner in the bottom-right corner of the work area on the display under the cursor (`16px` margin, DWM rounded corners and `DWMWA_BORDER_COLOR` on Windows 11 with a 1px GDI Cozy border fallback on Windows 10) and destroys the window on dismissal.
-On macOS and Windows, the banner applies the complete Cozy Design System (`bg-surface`, `border-emphasized`, `text-primary`, `text-secondary`, 4px spacing grid, zero pure `#FFFFFF` or `#000000`), follows `Config.theme` (`System`, `Light`, or `Dark`), shows the break type and exercise name on the left, a Cozy countdown pill badge (`<N>s` under 1 minute, `M:SS` from 1 minute to under 100 minutes, `<N>m` at 100 minutes or more) on the right, and an inset 4px pill progress bar (`track` and `accent`) along the bottom.
-The progress bar animates continuously from the remaining ratio to `0%` over the remaining warning window (Core Animation `bounds.size.width` on macOS and a 60fps `WM_TIMER` with double-buffered GDI painting on Windows), and steps once per second when the operating system enables Reduce Motion.
-The countdown pill badge uses the Cozy yellow badge palette above 3 seconds and transitions to the Cozy accent palette (`ACCENT`, `FOCUS_RING`, and `ON_ACCENT`) at 3 seconds or less (`160ms` Cozy ease-out on macOS when Reduce Motion is off).
+On macOS, `OsNotifier` shows a lazy non-activating Cozy `NSPanel` banner at the top-center of the active display's `visibleFrame` (`16px` margin, `16px` continuous corner radius) with a 320ms Cozy ease-out (`cubic-bezier(0.22, 1, 0.36, 1)`) slide-and-fade entrance and a 220ms Cozy ease-in (`cubic-bezier(0.4, 0, 1, 1)`) slide-and-fade exit, and destroys the panel after dismissal.
+On Windows, `OsNotifier` shows a lazy per-monitor-DPI-aware, topmost, non-activating Win32 layered popup banner at the top-center of the work area on the display under the cursor (`16px` margin, DWM rounded corners and `DWMWA_BORDER_COLOR` on Windows 11 with square corners on Windows 10) with the same 320ms entrance and 220ms exit slide-and-fade animations, and destroys the window on dismissal.
+When the operating system enables Reduce Motion, both platforms animate opacity only without sliding.
+On macOS and Windows, the pre-break banner applies the complete Cozy Design System (`bg-surface`, `border-emphasized`, `text-primary`, `text-secondary`, 4px spacing grid, zero pure `#FFFFFF` or `#000000`), follows `Config.theme` (`System`, `Light`, or `Dark`), and uses a two-tier layout when action buttons are enabled: the top row shows the app icon, break type, exercise name, and a Cozy countdown pill badge (`<N>s` under 1 minute, `M:SS` from 1 minute to under 100 minutes, `<N>m` at 100 minutes or more, prefixed with `⏸ ` while held), and the bottom row shows up to three equal-width action buttons (`Postpone <N> min/s` in accent style, `Skip`, and `Pause ▾` in bordered style).
+Clicking `Pause ▾` expands a three-item inline row (`30 minutes`, `1 hour`, `Until I resume`) inside the banner window rather than opening an OS modal menu that would block the daemon loop.
+Hovering the banner card or keeping the inline `Pause` menu open sends `BannerCommand::Hold(true)` to pause the countdown up to the 60-second `PreBreak` hold cap, and sends `BannerCommand::Hold(false)` when the pointer leaves.
+A 3px rounded perimeter stroke starts full at the top-center and drains clockwise to `0%` over the remaining warning window (`CAShapeLayer` `strokeStart` animation on macOS and a 60fps `WM_TIMER` with double-buffered GDI `ExtCreatePen` + `Polyline` over a `border-emphasized` outline on Windows), steps once per second when Reduce Motion is enabled, and freezes while held.
+The countdown pill badge uses the Cozy yellow badge palette above 3 seconds and transitions to the Cozy accent palette (`ACCENT`, `FOCUS_RING`, and `ON_ACCENT`) at 3 seconds or less (`160ms` Cozy ease-out on macOS when Reduce Motion is off), while the progress stroke switches from `accent` to `focus-ring`.
 The banner sets a spoken accessibility label without a static countdown number when it opens or changes title or exercise, avoiding repeated screen reader announcements every second.
-On Linux, `OsNotifier` updates the active `notify-rust` notification in place each second with a freedesktop `value` progress hint (0 to 100) and closes it on dismissal.
-On macOS, Linux, and Windows, when the user clicks or closes the pre-break notification, `OsNotifier` stops the countdown updates for the rest of that cycle.
+On macOS and Windows, clicking the body of a pre-break banner does not dismiss it; only transient `show_notice` banners close on click.
+On Linux, `OsNotifier` updates the active `notify-rust` notification in place each second with a freedesktop `value` progress hint (0 to 100), attaches up to three freedesktop actions (`postpone`, `skip`, `pause_30m`) according to §6 and §7.3 without a dropdown menu, top-center placement, slide animation, or border progress stroke, and stops countdown updates for that cycle if the user dismisses the notification without choosing an action.
 
 ### 9.2 Local IPC Protocol
 
@@ -381,7 +385,7 @@ This section lists the operating system and framework limits that the code works
 9. On macOS 26 and later, borderless windows with the `Default` animation behavior bounce when they appear. The tooltip window uses `NSWindowAnimationBehavior::None`.
 10. On macOS 27, `NSToolTipManager` can leave the `NSStatusItem` tooltip on screen after sleep and wake or after a fast pointer pass. It also moves the tooltip to the pointer on `setToolTip:`. `TrayHandle` does not set a native tooltip on macOS.
 11. `UNUserNotificationCenter` shows a new animated banner for each countdown update, and temporary banners hide after about 5 seconds. `OsNotifier` uses its own `NSPanel` banner instead.
-12. A panel that is released inside its own `mouseDown:` handler frees the object that runs the handler. The banner hides first and releases the panel later. The banner accepts the first mouse click, so one click dismisses it while another app is active.
+12. A panel that is released inside its own `mouseDown:` handler frees the object that runs the handler. The banner hides first and releases the panel later. The banner accepts the first mouse click, so one click activates a pre-break action button (or dismisses a transient notice) while another app is active.
 13. `NSApplication::activate()` has no effect after the tray menu closes. The Settings window requests `Activation::Take` at first display and again after AppKit ends menu tracking.
 14. The Settings window passes the saved theme to `Root` and `AppOptions` to avoid a first-frame flash, and resets the `NSApplication` and `NSWindow` appearance to `None` when switching back to `System` so the window follows the operating system color scheme.
 15. A native titled window without `NSToolbar` has a 16pt corner radius. The Cozy radius scale and the 8pt outer Settings padding use this value.

@@ -80,6 +80,7 @@ impl DaemonHost<'_> {
                     break_spec,
                     warning_secs,
                     total_secs,
+                    ..
                 } => {
                     if !self.headless {
                         self.pending_notification_dismiss = false;

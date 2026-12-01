@@ -108,7 +108,7 @@ pub use policies::{
 };
 pub use queue::{BreakQueue, QueuedBreak, ResolvedBreak};
 pub use scheduler::{
-    OverlayOutcome, OverlayRequest, Scheduler, SchedulerAction, SchedulerEvent, SchedulerState,
+    OverlayOutcome, OverlayRequest, PreBreakControls, Scheduler, SchedulerAction, SchedulerEvent, SchedulerState,
     StatusSnapshot, TraySnapshot,
 };
 pub use session::{SESSION_SCHEMA_VERSION, SessionError, SessionState};

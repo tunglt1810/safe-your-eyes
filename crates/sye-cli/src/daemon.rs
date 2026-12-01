@@ -26,6 +26,9 @@ use sye_platform::{
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
 const IPC_WORKER_POLL_INTERVAL: Duration = Duration::from_millis(10);
+// Shorter than the client's DEFAULT_IPC_TIMEOUT so the timeout error reaches the client before it
+// gives up on the read.
+const IPC_WORKER_REPLY_TIMEOUT: Duration = Duration::from_secs(1);
 const CONFIG_POLL_INTERVAL_ACTIVE: Duration = Duration::from_millis(500);
 const CONFIG_POLL_INTERVAL_IDLE: Duration = Duration::from_secs(1);
 const DAEMON_HANDOFF_TIMEOUT: Duration = Duration::from_millis(2500);
@@ -992,6 +995,9 @@ fn compute_next_update_check(cached: &UpdateCacheState) -> Instant {
 struct PendingIpcRequest {
     command: IpcCommand,
     reply_tx: mpsc::SyncSender<IpcResponse>,
+    // Set by whichever side acts first: the main thread before it runs the command, or the worker
+    // when it gives up waiting. The loser skips its action.
+    claimed: Arc<AtomicBool>,
 }
 
 struct IpcWorker {
@@ -1050,19 +1056,28 @@ fn run_ipc_worker(
 ) -> IpcServer {
     while !stop.load(Ordering::Acquire) {
         let accepted = server.accept_once(DEFAULT_IPC_TIMEOUT, |command| {
+            let shutting_down = || IpcResponse::Error {
+                code: IpcErrorCode::InternalError,
+                message: "daemon is shutting down".to_owned(),
+            };
             let (reply_tx, reply_rx) = mpsc::sync_channel(1);
-            if tx.send(PendingIpcRequest { command, reply_tx }).is_err() {
-                return IpcResponse::Error {
-                    code: IpcErrorCode::InternalError,
-                    message: "daemon is shutting down".to_owned(),
-                };
+            let claimed = Arc::new(AtomicBool::new(false));
+            let request = PendingIpcRequest {
+                command,
+                reply_tx,
+                claimed: Arc::clone(&claimed),
+            };
+            if tx.send(request).is_err() {
+                return shutting_down();
             }
-            match reply_rx.recv_timeout(DEFAULT_IPC_TIMEOUT) {
+            match reply_rx.recv_timeout(IPC_WORKER_REPLY_TIMEOUT) {
                 Ok(resp) => resp,
-                Err(mpsc::RecvTimeoutError::Disconnected) => IpcResponse::Error {
-                    code: IpcErrorCode::InternalError,
-                    message: "daemon is shutting down".to_owned(),
-                },
+                Err(mpsc::RecvTimeoutError::Disconnected) => shutting_down(),
+                // The main thread already started this command, so its reply is imminent and
+                // reporting a timeout would hide a command that did run.
+                Err(mpsc::RecvTimeoutError::Timeout) if claimed.swap(true, Ordering::AcqRel) => {
+                    reply_rx.recv().unwrap_or_else(|_| shutting_down())
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => IpcResponse::Error {
                     code: IpcErrorCode::InternalError,
                     message: "daemon timed out handling IPC request".to_owned(),
@@ -1097,6 +1112,9 @@ fn drain_ipc_requests(
                 return LoopControl::Quit;
             }
         };
+        if req.claimed.swap(true, Ordering::AcqRel) {
+            continue;
+        }
         let mut loop_control = LoopControl::Continue;
         let mut open_settings = false;
         let mut deferred_actions: Vec<SchedulerAction> = Vec::new();
@@ -1712,9 +1730,16 @@ mod tests {
                 .parent()
                 .and_then(Path::parent)
                 .unwrap_or(manifest_dir);
-            let dir = repo_root
-                .join(".tmp")
-                .join(format!("sye-{tag}-{}", std::process::id()));
+            let rel = Path::new(".tmp").join(format!("sye-{tag}-{}", std::process::id()));
+            // cargo test runs from the crate dir. A cwd-relative path keeps the Unix socket path
+            // under the 104-byte sun_path limit on macOS.
+            let dir = if repo_root != manifest_dir
+                && std::env::current_dir().is_ok_and(|cwd| cwd == manifest_dir)
+            {
+                Path::new("..").join("..").join(rel)
+            } else {
+                repo_root.join(rel)
+            };
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir)?;
             Ok(Self(dir))
@@ -1729,28 +1754,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    #[cfg(unix)]
-    fn short_unix_socket_path(sock: &Path) -> std::path::PathBuf {
-        if sock.as_os_str().len() < 100 {
-            return sock.to_path_buf();
-        }
-        if let Ok(cwd) = std::env::current_dir()
-            && let Ok(rel) = sock.strip_prefix(&cwd)
-            && !rel.as_os_str().is_empty()
-        {
-            return rel.to_path_buf();
-        }
-        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        if let Some(repo_root) = manifest_dir.parent().and_then(Path::parent)
-            && let Ok(rel_to_root) = sock.strip_prefix(repo_root)
-            && !rel_to_root.as_os_str().is_empty()
-            && std::env::current_dir().is_ok_and(|cwd| cwd == manifest_dir)
-        {
-            return Path::new("..").join("..").join(rel_to_root);
-        }
-        sock.to_path_buf()
     }
 
     #[test]
@@ -1841,10 +1844,9 @@ mod tests {
         let sock = dir.path().join("s.sock");
         let server = IpcServer::bind(&sock)?;
         let worker = IpcWorker::spawn(server)?;
-        let connect_sock = short_unix_socket_path(&sock);
 
         let client_thread = std::thread::spawn(move || -> std::io::Result<String> {
-            let mut stream = UnixStream::connect(&connect_sock)?;
+            let mut stream = UnixStream::connect(&sock)?;
             std::thread::sleep(Duration::from_millis(50));
             stream.write_all(b"{\"cmd\":\"status\"}\n")?;
             stream.flush()?;

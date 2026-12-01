@@ -129,8 +129,8 @@ impl IpcServer {
 
         // BSD/macOS inherits O_NONBLOCK from a non-blocking listener across accept(), so clear it
         // explicitly before applying blocking I/O timeouts.
-        let _ = stream.set_nonblocking(false);
-        let kernel_timeout = configure_stream_timeouts(&stream, timeout);
+        let blocking = stream.set_nonblocking(false).is_ok();
+        let kernel_timeout = configure_stream_timeouts(&stream, timeout) && blocking;
 
         let response = match read_bounded_line(&mut stream, timeout, kernel_timeout) {
             Ok(BoundedLine::Valid(line)) => match decode_command(&line) {

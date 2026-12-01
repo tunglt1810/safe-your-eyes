@@ -64,6 +64,10 @@ jobs:
       - name: Build debug binary
         run: cargo build --bin safe-your-eyes
 
+      - name: Build release binary (Linux)
+        if: runner.os == 'Linux'
+        run: cargo build --release --bin safe-your-eyes
+
       - name: Run opaque-box E2E & GUI smoke tests (Linux)
         if: runner.os == 'Linux'
         run: |

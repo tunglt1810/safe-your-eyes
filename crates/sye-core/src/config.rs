@@ -356,7 +356,11 @@ impl Config {
         let table: toml::Table = toml::from_str(&content).map_err(|err| ConfigError::Parse {
             message: err.to_string(),
         })?;
-        if table.get("schema_version").and_then(toml::Value::as_integer) != Some(1) {
+        if table
+            .get("schema_version")
+            .and_then(toml::Value::as_integer)
+            != Some(1)
+        {
             return Ok(false);
         }
         Self::from_toml_str(&content)?.save_to_path(path)?;

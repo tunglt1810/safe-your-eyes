@@ -344,6 +344,47 @@ struct LinuxActive {
     user_closed: Arc<AtomicBool>,
 }
 
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const LINUX_ACTION_POSTPONE: &str = "postpone";
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const LINUX_ACTION_SKIP: &str = "skip";
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const LINUX_ACTION_PAUSE_30M: &str = "pause_30m";
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[must_use]
+pub(crate) fn linux_action_to_command(id: &str) -> Option<BannerCommand> {
+    match id {
+        LINUX_ACTION_POSTPONE => Some(BannerCommand::Postpone),
+        LINUX_ACTION_SKIP => Some(BannerCommand::Skip),
+        LINUX_ACTION_PAUSE_30M => Some(BannerCommand::Pause { minutes: Some(30) }),
+        _ => None,
+    }
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+#[must_use]
+pub(crate) fn linux_notification_actions(
+    locale: Locale,
+    controls: PreBreakControls,
+) -> Vec<(&'static str, String)> {
+    let labels = pre_break_button_labels(locale, controls.postpone_secs);
+    let mut actions = Vec::new();
+    if let Some(postpone) = labels.postpone {
+        actions.push((LINUX_ACTION_POSTPONE, postpone));
+    }
+    if controls.can_skip {
+        actions.push((LINUX_ACTION_SKIP, labels.skip.to_owned()));
+    }
+    if controls.can_pause {
+        actions.push((
+            LINUX_ACTION_PAUSE_30M,
+            format!("{} {}", labels.pause, labels.pause_30m),
+        ));
+    }
+    actions
+}
+
 #[cfg(all(unix, not(target_os = "macos")))]
 fn spawn_close_listener(id: u32, user_closed: &Arc<AtomicBool>) {
     let user_closed = Arc::clone(user_closed);
@@ -351,11 +392,16 @@ fn spawn_close_listener(id: u32, user_closed: &Arc<AtomicBool>) {
         .name("sye-notify-close".to_owned())
         .spawn(move || {
             let _ = notify_rust::handle_action(id, |response: &notify_rust::ActionResponse| {
-                if matches!(
-                    response,
-                    notify_rust::ActionResponse::Closed(notify_rust::CloseReason::Dismissed)
-                ) {
-                    user_closed.store(true, Ordering::Release);
+                match response {
+                    notify_rust::ActionResponse::Custom(action_id) => {
+                        if let Some(cmd) = linux_action_to_command(action_id) {
+                            push_banner_command(cmd);
+                        }
+                    }
+                    notify_rust::ActionResponse::Closed(notify_rust::CloseReason::Dismissed) => {
+                        user_closed.store(true, Ordering::Release);
+                    }
+                    notify_rust::ActionResponse::Closed(_) => {}
                 }
             });
         });
@@ -715,7 +761,6 @@ impl OsNotifier {
         if !self.enabled {
             return Ok(());
         }
-        let _ = (controls, held);
 
         let locale = self.locale();
         let countdown = PreBreakCountdown {
@@ -763,16 +808,22 @@ impl OsNotifier {
 
         #[cfg(all(unix, not(target_os = "macos")))]
         {
+            let _ = held;
             let (summary, body) =
                 format_pre_break_notification_localized(break_type, title, warning_secs, locale);
             let timeout_ms = u32::try_from(warning_secs.saturating_mul(1000)).unwrap_or(u32::MAX);
             let progress_pct = countdown.progress_percent();
+            let actions = linux_notification_actions(locale, controls);
 
             {
                 let mut guard = self.active.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(active) = guard.as_mut() {
                     if active.user_closed.load(Ordering::Acquire) {
                         return Ok(());
+                    }
+                    active.handle.actions.clear();
+                    for (id, label) in &actions {
+                        active.handle.action(id, label);
                     }
                     active
                         .handle
@@ -800,6 +851,9 @@ impl OsNotifier {
                 .body(&body)
                 .hint(Hint::CustomInt("value".to_owned(), progress_pct))
                 .timeout(Timeout::Milliseconds(timeout_ms));
+            for (id, label) in &actions {
+                notification.action(id, label);
+            }
             let handle = notification
                 .show()
                 .map_err(|err| PlatformError::Unavailable(err.to_string()))?;
@@ -4376,6 +4430,49 @@ mod tests {
         assert_eq!(cozy_ease_in_t(0.0), 0.0);
         assert_eq!(cozy_ease_in_t(1.0), 1.0);
         assert!(cozy_ease_in_t(0.5) < 0.5);
+    }
+
+    #[test]
+    fn linux_action_maps_known_ids_and_ignores_others() {
+        assert_eq!(
+            linux_action_to_command("postpone"),
+            Some(BannerCommand::Postpone)
+        );
+        assert_eq!(linux_action_to_command("skip"), Some(BannerCommand::Skip));
+        assert_eq!(
+            linux_action_to_command("pause_30m"),
+            Some(BannerCommand::Pause { minutes: Some(30) })
+        );
+        assert_eq!(linux_action_to_command("default"), None);
+        assert_eq!(linux_action_to_command("unknown"), None);
+    }
+
+    #[test]
+    fn linux_actions_follow_controls_and_locale() {
+        let all = PreBreakControls {
+            postpone_secs: Some(300),
+            can_skip: true,
+            can_pause: true,
+        };
+        assert_eq!(
+            linux_notification_actions(Locale::Vi, all),
+            vec![
+                ("postpone", "Hoãn 5 phút".to_owned()),
+                ("skip", "Bỏ qua".to_owned()),
+                ("pause_30m", "Tạm dừng 30 phút".to_owned()),
+            ]
+        );
+        assert!(linux_notification_actions(Locale::En, PreBreakControls::default()).is_empty());
+
+        let only_pause = PreBreakControls {
+            postpone_secs: None,
+            can_skip: false,
+            can_pause: true,
+        };
+        assert_eq!(
+            linux_notification_actions(Locale::En, only_pause),
+            vec![("pause_30m", "Pause 30 minutes".to_owned())]
+        );
     }
 
     #[test]

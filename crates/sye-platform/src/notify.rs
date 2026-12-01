@@ -10,7 +10,9 @@ use std::time::Instant;
 use notify_rust::{Hint, Notification, Timeout};
 #[cfg(any(target_os = "macos", windows, test))]
 use sye_core::cozy;
-use sye_core::{BreakType, Locale, PlatformError, ThemeMode, localize_exercise_name};
+use sye_core::{
+    BreakType, Locale, PlatformError, PreBreakControls, ThemeMode, localize_exercise_name,
+};
 
 #[cfg(all(unix, not(target_os = "macos")))]
 const APP_NAME: &str = "Safe Your Eyes";
@@ -488,15 +490,142 @@ pub(crate) const fn compute_windows_banner_origin(
     banner_size: (i32, i32),
     margin: i32,
 ) -> (i32, i32) {
-    let (left, top, right, bottom) = work_area;
+    let (left, top, right, _bottom) = work_area;
     let min_x = left + margin;
-    let min_y = top + margin;
-    let x = right - banner_size.0 - margin;
-    let y = bottom - banner_size.1 - margin;
-    (
-        if x > min_x { x } else { min_x },
-        if y > min_y { y } else { min_y },
-    )
+    let x = left + (right - left - banner_size.0) / 2;
+    (if x > min_x { x } else { min_x }, top + margin)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BannerCommand {
+    Postpone,
+    Skip,
+    /// `None` pauses until the user resumes.
+    Pause {
+        minutes: Option<u64>,
+    },
+    Hold(bool),
+}
+
+static BANNER_COMMANDS: std::sync::Mutex<Vec<BannerCommand>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) fn push_banner_command(cmd: BannerCommand) {
+    BANNER_COMMANDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push(cmd);
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PreBreakButtonLabels {
+    pub(crate) postpone: Option<String>,
+    pub(crate) skip: &'static str,
+    pub(crate) pause: &'static str,
+    pub(crate) pause_30m: &'static str,
+    pub(crate) pause_1h: &'static str,
+    pub(crate) pause_until_enabled: &'static str,
+}
+
+#[must_use]
+pub(crate) fn pre_break_button_labels(
+    locale: Locale,
+    postpone_secs: Option<u64>,
+) -> PreBreakButtonLabels {
+    let postpone = postpone_secs.map(|secs| {
+        let whole_minutes = secs >= 60 && secs % 60 == 0;
+        match (locale, whole_minutes) {
+            (Locale::Vi, true) => format!("Hoãn {} phút", secs / 60),
+            (Locale::Vi, false) => format!("Hoãn {secs} giây"),
+            (Locale::En, true) => format!("Postpone {} min", secs / 60),
+            (Locale::En, false) => format!("Postpone {secs} s"),
+        }
+    });
+    match locale {
+        Locale::Vi => PreBreakButtonLabels {
+            postpone,
+            skip: "Bỏ qua",
+            pause: "Tạm dừng",
+            pause_30m: "30 phút",
+            pause_1h: "1 giờ",
+            pause_until_enabled: "Đến khi bật lại",
+        },
+        Locale::En => PreBreakButtonLabels {
+            postpone,
+            skip: "Skip",
+            pause: "Pause",
+            pause_30m: "30 minutes",
+            pause_1h: "1 hour",
+            pause_until_enabled: "Until I resume",
+        },
+    }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) const BANNER_SLIDE_IN_SECS: f64 = 0.32;
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) const BANNER_SLIDE_OUT_SECS: f64 = 0.22;
+#[cfg(any(target_os = "macos", windows, test))]
+pub(crate) const BUTTON_ARM_DELAY_MS: u64 = 500;
+
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) const fn buttons_armed(ms_since_show: u64) -> bool {
+    ms_since_show >= 320 + BUTTON_ARM_DELAY_MS
+}
+
+/// Points on the rounded card edge, clockwise from the top-center, covering the
+/// last `remaining` fraction of the perimeter so the stroke ends at the top-center.
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn border_progress_polyline(
+    w: f64,
+    h: f64,
+    radius: f64,
+    remaining: f64,
+) -> Vec<(f64, f64)> {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    const ARC_STEPS: usize = 12;
+
+    let remaining = remaining.clamp(0.0, 1.0);
+    if remaining <= 0.0 {
+        return Vec::new();
+    }
+    let r = radius.min(w / 2.0).min(h / 2.0);
+    let mut path = vec![(w / 2.0, 0.0), (w - r, 0.0)];
+    let arc = |cx: f64, cy: f64, start: f64, path: &mut Vec<(f64, f64)>| {
+        for i in 1..=ARC_STEPS {
+            #[expect(clippy::cast_precision_loss, reason = "ARC_STEPS is tiny")]
+            let a = start + FRAC_PI_2 * (i as f64) / (ARC_STEPS as f64);
+            path.push((cx + r * a.cos(), cy + r * a.sin()));
+        }
+    };
+    arc(w - r, r, -FRAC_PI_2, &mut path);
+    path.push((w, h - r));
+    arc(w - r, h - r, 0.0, &mut path);
+    path.push((r, h));
+    arc(r, h - r, FRAC_PI_2, &mut path);
+    path.push((0.0, r));
+    arc(r, r, PI, &mut path);
+    path.push((w / 2.0, 0.0));
+
+    let seg_len = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
+    let total: f64 = path.windows(2).map(|p| seg_len(p[0], p[1])).sum();
+    let mut skip = total * (1.0 - remaining);
+    let mut out = Vec::new();
+    for pair in path.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let len = seg_len(a, b);
+        if out.is_empty() {
+            if skip >= len {
+                skip -= len;
+                continue;
+            }
+            let t = if len > 0.0 { skip / len } else { 0.0 };
+            out.push((a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t));
+        }
+        out.push(b);
+    }
+    out
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -508,10 +637,10 @@ pub(crate) fn compute_macos_banner_origin(
     const SCREEN_MARGIN: f64 = 16.0;
 
     let min_x = visible_frame.x + SCREEN_MARGIN;
-    let max_x = (visible_frame.x + visible_frame.width - banner_size.0 - SCREEN_MARGIN).max(min_x);
+    let x = (visible_frame.x + (visible_frame.width - banner_size.0) / 2.0).max(min_x);
     let min_y = visible_frame.y + SCREEN_MARGIN;
     let max_y = (visible_frame.y + visible_frame.height - banner_size.1 - SCREEN_MARGIN).max(min_y);
-    (max_x.round(), max_y.round())
+    (x.round(), max_y.round())
 }
 
 impl OsNotifier {
@@ -521,10 +650,13 @@ impl OsNotifier {
         title: &str,
         warning_secs: u64,
         total_secs: u64,
+        controls: PreBreakControls,
+        held: bool,
     ) -> Result<(), PlatformError> {
         if !self.enabled {
             return Ok(());
         }
+        let _ = (controls, held);
 
         let locale = self.locale();
         let countdown = PreBreakCountdown {
@@ -612,6 +744,15 @@ impl OsNotifier {
             drop(guard);
             Ok(())
         }
+    }
+
+    #[must_use]
+    pub fn take_commands(&self) -> Vec<BannerCommand> {
+        std::mem::take(
+            &mut *BANNER_COMMANDS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     pub fn dismiss(&self) -> Result<(), PlatformError> {
@@ -2592,7 +2733,7 @@ mod tests {
     }
 
     #[test]
-    fn macos_banner_anchors_top_right_inside_visible_frame() {
+    fn macos_banner_anchors_top_center_inside_visible_frame() {
         let visible = ScreenRect {
             x: 0.0,
             y: 54.0,
@@ -2601,7 +2742,17 @@ mod tests {
         };
         assert_eq!(
             compute_macos_banner_origin(visible, (368.0, 68.0)),
-            (1128.0, 874.0)
+            (572.0, 874.0)
+        );
+        let laptop = ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1440.0,
+            height: 875.0,
+        };
+        assert_eq!(
+            compute_macos_banner_origin(laptop, (432.0, 152.0)),
+            (504.0, 707.0)
         );
 
         let tiny = ScreenRect {
@@ -2617,14 +2768,14 @@ mod tests {
     }
 
     #[test]
-    fn windows_banner_anchors_bottom_right_inside_work_area() {
+    fn windows_banner_anchors_top_center_inside_work_area() {
         assert_eq!(
-            compute_windows_banner_origin((0, 0, 1920, 1032), (368, 68), 16),
-            (1536, 948)
+            compute_windows_banner_origin((0, 0, 1920, 1032), (400, 120), 16),
+            (760, 16)
         );
         assert_eq!(
             compute_windows_banner_origin((-1280, 0, 0, 984), (460, 85), 20),
-            (-480, 879)
+            (-870, 20)
         );
         assert_eq!(
             compute_windows_banner_origin((100, 40, 400, 100), (368, 68), 16),
@@ -2792,7 +2943,14 @@ mod tests {
     #[test]
     fn noop_notifier_succeeds_without_display_or_dbus() -> Result<(), Box<dyn std::error::Error>> {
         let notifier = OsNotifier::noop();
-        notifier.show_pre_break(BreakType::Short, "Look away", 10, 10)?;
+        notifier.show_pre_break(
+            BreakType::Short,
+            "Look away",
+            10,
+            10,
+            PreBreakControls::default(),
+            false,
+        )?;
         notifier.dismiss()?;
         Ok(())
     }
@@ -2800,8 +2958,120 @@ mod tests {
     #[test]
     fn os_notifier_degrades_gracefully_in_headless_env() {
         let notifier = OsNotifier::new();
-        let res = notifier.show_pre_break(BreakType::Short, "Look away", 5, 10);
+        let res = notifier.show_pre_break(
+            BreakType::Short,
+            "Look away",
+            5,
+            10,
+            PreBreakControls::default(),
+            false,
+        );
         assert!(matches!(res, Ok(()) | Err(PlatformError::Unavailable(_))));
         assert!(notifier.dismiss().is_ok());
+    }
+
+    #[test]
+    fn postpone_label_whole_minutes() {
+        assert_eq!(
+            pre_break_button_labels(Locale::Vi, Some(300))
+                .postpone
+                .as_deref(),
+            Some("Hoãn 5 phút")
+        );
+        assert_eq!(
+            pre_break_button_labels(Locale::En, Some(300))
+                .postpone
+                .as_deref(),
+            Some("Postpone 5 min")
+        );
+    }
+
+    #[test]
+    fn postpone_label_uses_seconds_when_not_whole_minutes() {
+        assert_eq!(
+            pre_break_button_labels(Locale::Vi, Some(90))
+                .postpone
+                .as_deref(),
+            Some("Hoãn 90 giây")
+        );
+        assert_eq!(
+            pre_break_button_labels(Locale::En, Some(90))
+                .postpone
+                .as_deref(),
+            Some("Postpone 90 s")
+        );
+    }
+
+    #[test]
+    fn postpone_label_absent_when_hidden() {
+        assert!(pre_break_button_labels(Locale::Vi, None).postpone.is_none());
+    }
+
+    #[test]
+    fn other_labels_localized() {
+        let vi = pre_break_button_labels(Locale::Vi, None);
+        assert_eq!(
+            (
+                vi.skip,
+                vi.pause,
+                vi.pause_30m,
+                vi.pause_1h,
+                vi.pause_until_enabled
+            ),
+            ("Bỏ qua", "Tạm dừng", "30 phút", "1 giờ", "Đến khi bật lại")
+        );
+        let en = pre_break_button_labels(Locale::En, None);
+        assert_eq!(
+            (
+                en.skip,
+                en.pause,
+                en.pause_30m,
+                en.pause_1h,
+                en.pause_until_enabled
+            ),
+            ("Skip", "Pause", "30 minutes", "1 hour", "Until I resume")
+        );
+    }
+
+    fn polyline_length(points: &[(f64, f64)]) -> f64 {
+        points
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .sum()
+    }
+
+    #[test]
+    fn border_polyline_starts_top_center_and_shrinks() {
+        let (w, h, r) = (400.0, 120.0, 16.0);
+        let perimeter = 2.0 * (w + h) - 8.0 * r + 2.0 * std::f64::consts::PI * r;
+
+        let full = border_progress_polyline(w, h, r, 1.0);
+        assert_eq!(full.first(), Some(&(w / 2.0, 0.0)));
+        assert!((polyline_length(&full) - perimeter).abs() < 1.0);
+
+        let quarter = border_progress_polyline(w, h, r, 0.25);
+        assert!((polyline_length(&quarter) - 0.25 * perimeter).abs() < 1.0);
+        let last = quarter.last().copied().unwrap_or_default();
+        assert!((last.0 - w / 2.0).abs() < 1e-6 && last.1.abs() < 1e-6);
+
+        assert!(border_progress_polyline(w, h, r, 0.0).is_empty());
+    }
+
+    #[test]
+    fn buttons_arm_after_slide_in_plus_delay() {
+        assert!(!buttons_armed(819));
+        assert!(buttons_armed(820));
+    }
+
+    #[test]
+    fn take_commands_drains_queue_in_order() {
+        let notifier = OsNotifier::noop();
+        push_banner_command(BannerCommand::Hold(true));
+        push_banner_command(BannerCommand::Postpone);
+        assert_eq!(
+            notifier.take_commands(),
+            vec![BannerCommand::Hold(true), BannerCommand::Postpone]
+        );
+        assert!(notifier.take_commands().is_empty());
     }
 }

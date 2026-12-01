@@ -18,9 +18,9 @@ use sye_core::{
     UPDATE_INITIAL_DELAY_SECS, UpdateCacheState, UpdateInfo, UpdateStrategy,
 };
 use sye_platform::{
-    AppPaths, IpcClient, IpcError, IpcServer, OsAudioPlayer, OsNotifier, PlatformEventLoop,
-    SubprocessOverlayLauncher, SystemClock, SystemDndProvider, SystemIdleProvider, TrayEvent,
-    TrayHandle,
+    AppPaths, BannerCommand, IpcClient, IpcError, IpcServer, OsAudioPlayer, OsNotifier,
+    PlatformEventLoop, SubprocessOverlayLauncher, SystemClock, SystemDndProvider,
+    SystemIdleProvider, TrayEvent, TrayHandle,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
@@ -80,7 +80,8 @@ impl DaemonHost<'_> {
                     break_spec,
                     warning_secs,
                     total_secs,
-                    ..
+                    controls,
+                    held,
                 } => {
                     if !self.headless {
                         self.pending_notification_dismiss = false;
@@ -89,6 +90,8 @@ impl DaemonHost<'_> {
                             &break_spec.name,
                             warning_secs,
                             total_secs,
+                            controls,
+                            held,
                         );
                     }
                 }
@@ -573,6 +576,24 @@ fn bind_or_replace_daemon(
     }
 }
 
+fn banner_command_event(cmd: BannerCommand) -> SchedulerEvent {
+    match cmd {
+        BannerCommand::Postpone => SchedulerEvent::PreBreakPostpone,
+        BannerCommand::Skip => SchedulerEvent::PreBreakSkip,
+        BannerCommand::Pause { minutes } => SchedulerEvent::PreBreakPause {
+            duration_secs: disable_minutes_to_secs(minutes),
+        },
+        BannerCommand::Hold(held) => SchedulerEvent::PreBreakHold { held },
+    }
+}
+
+fn drain_banner_commands(scheduler: &mut Scheduler<SystemClock>, host: &mut DaemonHost<'_>) {
+    for cmd in host.notifier.take_commands() {
+        let actions = scheduler.handle_event(banner_command_event(cmd));
+        host.execute(actions);
+    }
+}
+
 fn disable_minutes_to_secs(minutes: Option<u64>) -> Option<u64> {
     minutes.filter(|&m| m > 0).map(|m| m.saturating_mul(60))
 }
@@ -770,6 +791,7 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
         if !drain_tray_events(&tray_rx, &mut scheduler, &mut host) {
             break;
         }
+        drain_banner_commands(&mut scheduler, &mut host);
 
         let settings_exited = host.take_settings_exited();
         let config_poll_interval = if host.settings_child.is_some() {
@@ -1539,5 +1561,33 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn banner_commands_map_to_scheduler_events() {
+        assert_eq!(
+            banner_command_event(BannerCommand::Postpone),
+            SchedulerEvent::PreBreakPostpone
+        );
+        assert_eq!(
+            banner_command_event(BannerCommand::Skip),
+            SchedulerEvent::PreBreakSkip
+        );
+        assert_eq!(
+            banner_command_event(BannerCommand::Pause { minutes: Some(30) }),
+            SchedulerEvent::PreBreakPause {
+                duration_secs: Some(1800)
+            }
+        );
+        assert_eq!(
+            banner_command_event(BannerCommand::Pause { minutes: None }),
+            SchedulerEvent::PreBreakPause {
+                duration_secs: None
+            }
+        );
+        assert_eq!(
+            banner_command_event(BannerCommand::Hold(true)),
+            SchedulerEvent::PreBreakHold { held: true }
+        );
     }
 }

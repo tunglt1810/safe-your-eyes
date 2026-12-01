@@ -3791,7 +3791,7 @@ dependencies = [
 
 [[package]]
 name = "sye-cli"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "serde_json",
  "sye-core",
@@ -3802,7 +3802,7 @@ dependencies = [
 
 [[package]]
 name = "sye-core"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3811,7 +3811,7 @@ dependencies = [
 
 [[package]]
 name = "sye-e2e"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "libc",
  "objc2-app-kit",
@@ -3824,7 +3824,7 @@ dependencies = [
 
 [[package]]
 name = "sye-platform"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "block2",
  "directories",
@@ -3851,7 +3851,7 @@ dependencies = [
 
 [[package]]
 name = "sye-ui"
-version = "0.6.1"
+version = "0.7.0"
 dependencies = [
  "nsh-base",
  "nsh-core",

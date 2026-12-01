@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::fs;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -304,7 +303,7 @@ fn test_t4_05_crash_sigkill_and_stale_socket_recovery() {
     let _ = d1.wait(Duration::from_secs(5));
 
     #[cfg(unix)]
-    if fs::symlink_metadata(&sock).is_err() {
+    if std::fs::symlink_metadata(&sock).is_err() {
         let listener = std::os::unix::net::UnixListener::bind(&sock)
             .unwrap_or_else(|err| panic!("failed to bind stale socket {}: {err}", sock.display()));
         drop(listener);

@@ -662,9 +662,9 @@ pub(crate) struct BannerActions {
     pub(crate) labels: PreBreakButtonLabels,
 }
 
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) const BANNER_SLIDE_IN_SECS: f64 = 0.32;
-#[cfg(any(target_os = "macos", windows, test))]
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) const BANNER_SLIDE_OUT_SECS: f64 = 0.22;
 #[cfg(any(target_os = "macos", windows, test))]
 pub(crate) const BUTTON_ARM_DELAY_MS: u64 = 500;

@@ -613,6 +613,9 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
         return ExitCode::FAILURE;
     }
 
+    if let Err(err) = Config::migrate_file(&paths.config_file) {
+        eprintln!("Warning: failed to migrate config: {err}");
+    }
     let is_first_run = !paths.config_file.exists();
     let (mut config, load_err) = Config::load_or_default(&paths.config_file);
     let config_loaded = load_err.is_none();

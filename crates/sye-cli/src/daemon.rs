@@ -1,12 +1,13 @@
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sye_core::Locale;
 use sye_core::config::{BreakType, Config};
-use sye_core::ipc::{IpcCommand, IpcResponse};
+use sye_core::ipc::{IpcCommand, IpcErrorCode, IpcResponse};
 use sye_core::scheduler::{
     OverlayOutcome, Scheduler, SchedulerAction, SchedulerEvent, SchedulerState,
 };
@@ -18,12 +19,13 @@ use sye_core::{
     UPDATE_INITIAL_DELAY_SECS, UpdateCacheState, UpdateInfo, UpdateStrategy,
 };
 use sye_platform::{
-    AppPaths, BannerCommand, IpcClient, IpcError, IpcServer, OsAudioPlayer, OsNotifier,
-    PlatformEventLoop, SubprocessOverlayLauncher, SystemClock, SystemDndProvider,
+    AppPaths, BannerCommand, DEFAULT_IPC_TIMEOUT, IpcClient, IpcError, IpcServer, OsAudioPlayer,
+    OsNotifier, PlatformEventLoop, SubprocessOverlayLauncher, SystemClock, SystemDndProvider,
     SystemIdleProvider, TrayEvent, TrayHandle,
 };
 
 const POLL_INTERVAL: Duration = Duration::from_millis(25);
+const IPC_WORKER_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const CONFIG_POLL_INTERVAL_ACTIVE: Duration = Duration::from_millis(500);
 const CONFIG_POLL_INTERVAL_IDLE: Duration = Duration::from_secs(1);
 const DAEMON_HANDOFF_TIMEOUT: Duration = Duration::from_millis(2500);
@@ -766,6 +768,14 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
     let mut next_update_check_at = compute_next_update_check(&last_update_cache);
     let mut restart_after_exit = false;
 
+    let ipc_worker = match IpcWorker::spawn(server) {
+        Ok(worker) => worker,
+        Err(err) => {
+            eprintln!("Failed to spawn IPC worker thread: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     host.execute(scheduler.handle_event(SchedulerEvent::Start));
     let launched_at_login = app_loop
         .as_ref()
@@ -774,11 +784,11 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
         host.open_settings();
     }
 
-    let mut server = Some(server);
+    let mut ipc_worker = Some(ipc_worker);
 
     loop {
-        let ipc_control = server.as_ref().map_or(LoopControl::Quit, |ipc_server| {
-            drain_ipc_requests(ipc_server, &mut scheduler, &mut host)
+        let ipc_control = ipc_worker.as_ref().map_or(LoopControl::Quit, |worker| {
+            drain_ipc_requests(worker, &mut scheduler, &mut host)
         });
         match ipc_control {
             LoopControl::Continue => {}
@@ -942,7 +952,7 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
                 host.execute(actions);
                 host.close_overlay();
                 host.close_settings();
-                server = None;
+                ipc_worker = None;
             });
             if scheduler.state() == SchedulerState::Quit {
                 break;
@@ -955,7 +965,7 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
     host.close_overlay();
     host.close_settings();
     drop(host);
-    drop(server);
+    drop(ipc_worker);
     if restart_after_exit && let Err(err) = spawn_restarted_daemon(paths, headless) {
         eprintln!("Warning: failed to restart updated daemon: {err}");
     }
@@ -977,17 +987,99 @@ fn compute_next_update_check(cached: &UpdateCacheState) -> Instant {
     }
 }
 
+struct PendingIpcRequest {
+    command: IpcCommand,
+    reply_tx: mpsc::SyncSender<IpcResponse>,
+}
+
+struct IpcWorker {
+    rx: Option<mpsc::Receiver<PendingIpcRequest>>,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl IpcWorker {
+    fn spawn(server: IpcServer) -> Result<Self, std::io::Error> {
+        let (tx, rx) = mpsc::channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
+            .name("sye-ipc".to_owned())
+            .spawn(move || run_ipc_worker(server, &tx, &stop_flag))?;
+        Ok(Self {
+            rx: Some(rx),
+            stop,
+            handle: Some(handle),
+        })
+    }
+
+    fn try_recv(&self) -> Result<PendingIpcRequest, mpsc::TryRecvError> {
+        self.rx.as_ref().map_or(
+            Err(mpsc::TryRecvError::Disconnected),
+            mpsc::Receiver::try_recv,
+        )
+    }
+}
+
+impl Drop for IpcWorker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        // Drop the receiver before joining so any in-flight request wakes immediately instead of
+        // waiting out the full IPC reply timeout.
+        self.rx.take();
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_ipc_worker(server: IpcServer, tx: &mpsc::Sender<PendingIpcRequest>, stop: &AtomicBool) {
+    while !stop.load(Ordering::Acquire) {
+        let accepted = server.accept_once(DEFAULT_IPC_TIMEOUT, |command| {
+            let (reply_tx, reply_rx) = mpsc::sync_channel(1);
+            if tx.send(PendingIpcRequest { command, reply_tx }).is_err() {
+                return IpcResponse::Error {
+                    code: IpcErrorCode::InternalError,
+                    message: "daemon is shutting down".to_owned(),
+                };
+            }
+            match reply_rx.recv_timeout(DEFAULT_IPC_TIMEOUT) {
+                Ok(resp) => resp,
+                Err(mpsc::RecvTimeoutError::Disconnected) => IpcResponse::Error {
+                    code: IpcErrorCode::InternalError,
+                    message: "daemon is shutting down".to_owned(),
+                },
+                Err(mpsc::RecvTimeoutError::Timeout) => IpcResponse::Error {
+                    code: IpcErrorCode::InternalError,
+                    message: "daemon timed out handling IPC request".to_owned(),
+                },
+            }
+        });
+        match accepted {
+            Ok(true) => {}
+            Ok(false) => std::thread::sleep(IPC_WORKER_POLL_INTERVAL),
+            Err(err) => {
+                if !stop.load(Ordering::Acquire) {
+                    eprintln!("Warning: IPC accept error: {err}");
+                }
+                std::thread::sleep(IPC_WORKER_POLL_INTERVAL);
+            }
+        }
+    }
+    drop(server);
+}
+
 fn drain_ipc_requests(
-    server: &IpcServer,
+    ipc: &IpcWorker,
     scheduler: &mut Scheduler<SystemClock>,
     host: &mut DaemonHost<'_>,
 ) -> LoopControl {
-    loop {
+    while let Ok(req) = ipc.try_recv() {
         let mut loop_control = LoopControl::Continue;
         let mut open_settings = false;
         let mut deferred_actions: Vec<SchedulerAction> = Vec::new();
 
-        let accepted = server.accept_once(Duration::from_millis(10), |cmd| match cmd {
+        let response = match req.command {
             IpcCommand::Status => {
                 let mut snapshot = scheduler.status_snapshot();
                 snapshot.daemon_version = Some(CURRENT_VERSION.to_owned());
@@ -1037,7 +1129,9 @@ fn drain_ipc_requests(
                     message: Some("Quitting".to_owned()),
                 }
             }
-        });
+        };
+
+        let _ = req.reply_tx.send(response);
 
         if !deferred_actions.is_empty() {
             host.execute(deferred_actions);
@@ -1048,16 +1142,8 @@ fn drain_ipc_requests(
         if loop_control != LoopControl::Continue {
             return loop_control;
         }
-
-        match accepted {
-            Ok(true) => {}
-            Ok(false) => return LoopControl::Continue,
-            Err(err) => {
-                eprintln!("Warning: IPC accept error: {err}");
-                return LoopControl::Continue;
-            }
-        }
     }
+    LoopControl::Continue
 }
 
 fn drain_tray_events(
@@ -1589,5 +1675,127 @@ mod tests {
             banner_command_event(BannerCommand::Hold(true)),
             SchedulerEvent::PreBreakHold { held: true }
         );
+    }
+
+    fn worker_test_dir(tag: &str) -> std::io::Result<std::path::PathBuf> {
+        let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join(".tmp")
+            .join(format!("sye-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn ipc_worker_forwards_commands_and_releases_socket_on_drop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = worker_test_dir("iw1")?;
+        let sock = dir.join("s.sock");
+        let server = IpcServer::bind(&sock)?;
+        server.set_accept_nonblocking()?;
+        let worker = IpcWorker::spawn(server)?;
+
+        let client_sock = sock.clone();
+        let client_thread = std::thread::spawn(move || -> Result<(), IpcError> {
+            let resp1 = IpcClient::send_command(&client_sock, &IpcCommand::Status)?;
+            assert!(
+                matches!(resp1, IpcResponse::Ok { ref message } if message.as_deref() == Some("status-ok"))
+            );
+            let resp2 = IpcClient::send_command(&client_sock, &IpcCommand::Quit)?;
+            assert!(
+                matches!(resp2, IpcResponse::Ok { ref message } if message.as_deref() == Some("bye"))
+            );
+            Ok(())
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut handled = 0;
+        while handled < 2 && Instant::now() < deadline {
+            match worker.try_recv() {
+                Ok(req) => {
+                    let msg = match req.command {
+                        IpcCommand::Status => "status-ok",
+                        IpcCommand::Quit => "bye",
+                        other => return Err(format!("unexpected IPC command: {other:?}").into()),
+                    };
+                    let _ = req.reply_tx.send(IpcResponse::Ok {
+                        message: Some(msg.to_owned()),
+                    });
+                    handled += 1;
+                }
+                Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        assert_eq!(handled, 2);
+
+        match client_thread.join() {
+            Ok(res) => res?,
+            Err(_) => return Err("client thread panicked".into()),
+        }
+
+        drop(worker);
+        let rebound = IpcServer::bind(&sock)?;
+        drop(rebound);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ipc_worker_tolerates_delayed_client_write() -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::{BufRead as _, BufReader, Write as _};
+        use std::os::unix::net::UnixStream;
+
+        let dir = worker_test_dir("iw2")?;
+        let sock = dir.join("s.sock");
+        let server = IpcServer::bind(&sock)?;
+        server.set_accept_nonblocking()?;
+        let worker = IpcWorker::spawn(server)?;
+
+        let client_thread = std::thread::spawn(move || -> std::io::Result<String> {
+            let mut stream = UnixStream::connect(&sock)?;
+            std::thread::sleep(Duration::from_millis(50));
+            stream.write_all(b"{\"cmd\":\"status\"}\n")?;
+            stream.flush()?;
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line)?;
+            Ok(line)
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut handled = false;
+        while !handled && Instant::now() < deadline {
+            match worker.try_recv() {
+                Ok(req) => {
+                    assert_eq!(req.command, IpcCommand::Status);
+                    let _ = req.reply_tx.send(IpcResponse::Ok {
+                        message: Some("alive".to_owned()),
+                    });
+                    handled = true;
+                }
+                Err(mpsc::TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
+                Err(mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        assert!(handled, "worker did not forward delayed IPC request");
+
+        let resp_line = match client_thread.join() {
+            Ok(res) => res?,
+            Err(_) => return Err("delayed client thread panicked".into()),
+        };
+        let resp = sye_core::ipc::decode_response(&resp_line)?;
+        assert_eq!(
+            resp,
+            IpcResponse::Ok {
+                message: Some("alive".to_owned()),
+            }
+        );
+
+        drop(worker);
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok(())
     }
 }

@@ -127,6 +127,9 @@ impl IpcServer {
             Err(err) => return Err(IpcError::Io(err.to_string())),
         };
 
+        // BSD/macOS inherits O_NONBLOCK from a non-blocking listener across accept(), so clear it
+        // explicitly before applying blocking I/O timeouts.
+        let _ = stream.set_nonblocking(false);
         configure_stream_timeouts(&stream, timeout);
 
         let response = match read_bounded_line(&mut stream) {
@@ -171,6 +174,7 @@ impl IpcClient {
         command: &IpcCommand,
         timeout: Duration,
     ) -> Result<IpcResponse, IpcError> {
+        let line = encode_line(command)?;
         let name = to_local_socket_name(endpoint)?;
         let mut stream = Stream::connect(name).map_err(|err| match err.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => IpcError::NotRunning,
@@ -179,7 +183,6 @@ impl IpcClient {
 
         configure_stream_timeouts(&stream, timeout);
 
-        let line = encode_line(command)?;
         stream
             .write_all(line.as_bytes())
             .and_then(|()| stream.flush())

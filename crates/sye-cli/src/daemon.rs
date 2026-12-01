@@ -1013,6 +1013,10 @@ impl IpcWorker {
         })
     }
 
+    fn request_stop(&self) {
+        self.stop.store(true, Ordering::Release);
+    }
+
     fn try_recv(&self) -> Result<PendingIpcRequest, mpsc::TryRecvError> {
         self.rx.as_ref().map_or(
             Err(mpsc::TryRecvError::Disconnected),
@@ -1074,7 +1078,15 @@ fn drain_ipc_requests(
     scheduler: &mut Scheduler<SystemClock>,
     host: &mut DaemonHost<'_>,
 ) -> LoopControl {
-    while let Ok(req) = ipc.try_recv() {
+    loop {
+        let req = match ipc.try_recv() {
+            Ok(req) => req,
+            Err(mpsc::TryRecvError::Empty) => return LoopControl::Continue,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                eprintln!("Warning: IPC worker thread stopped unexpectedly");
+                return LoopControl::Quit;
+            }
+        };
         let mut loop_control = LoopControl::Continue;
         let mut open_settings = false;
         let mut deferred_actions: Vec<SchedulerAction> = Vec::new();
@@ -1131,6 +1143,11 @@ fn drain_ipc_requests(
             }
         };
 
+        if loop_control != LoopControl::Continue {
+            // Stop the worker before releasing the reply so it exits after flushing instead of
+            // looping back to accept more connections during teardown.
+            ipc.request_stop();
+        }
         let _ = req.reply_tx.send(response);
 
         if !deferred_actions.is_empty() {
@@ -1143,7 +1160,6 @@ fn drain_ipc_requests(
             return loop_control;
         }
     }
-    LoopControl::Continue
 }
 
 fn drain_tray_events(
@@ -1685,7 +1701,16 @@ mod tests {
             .join(format!("sye-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
-        Ok(dir)
+        let canonical = dir.canonicalize().unwrap_or(dir);
+        if canonical.join("s.sock").as_os_str().len() >= 100
+            && std::path::Path::new("../../.tmp").is_dir()
+        {
+            return Ok(std::path::PathBuf::from(format!(
+                "../../.tmp/sye-{tag}-{}",
+                std::process::id()
+            )));
+        }
+        Ok(canonical)
     }
 
     #[test]
@@ -1717,7 +1742,10 @@ mod tests {
                 Ok(req) => {
                     let msg = match req.command {
                         IpcCommand::Status => "status-ok",
-                        IpcCommand::Quit => "bye",
+                        IpcCommand::Quit => {
+                            worker.request_stop();
+                            "bye"
+                        }
                         other => return Err(format!("unexpected IPC command: {other:?}").into()),
                     };
                     let _ = req.reply_tx.send(IpcResponse::Ok {
@@ -1735,6 +1763,20 @@ mod tests {
             Ok(res) => res?,
             Err(_) => return Err("client thread panicked".into()),
         }
+
+        let stop_deadline = Instant::now() + Duration::from_secs(1);
+        let mut stopped = false;
+        while Instant::now() < stop_deadline {
+            if matches!(
+                IpcClient::send_command(&sock, &IpcCommand::Status),
+                Err(IpcError::NotRunning)
+            ) {
+                stopped = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(stopped, "worker did not stop accepting after request_stop");
 
         drop(worker);
         let rebound = IpcServer::bind(&sock)?;

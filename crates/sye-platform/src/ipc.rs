@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use interprocess::local_socket::{
     GenericFilePath, Listener, ListenerNonblockingMode, ListenerOptions, Name, Stream, ToFsName,
@@ -130,9 +130,9 @@ impl IpcServer {
         // BSD/macOS inherits O_NONBLOCK from a non-blocking listener across accept(), so clear it
         // explicitly before applying blocking I/O timeouts.
         let _ = stream.set_nonblocking(false);
-        configure_stream_timeouts(&stream, timeout);
+        let kernel_timeout = configure_stream_timeouts(&stream, timeout);
 
-        let response = match read_bounded_line(&mut stream) {
+        let response = match read_bounded_line(&mut stream, timeout, kernel_timeout) {
             Ok(BoundedLine::Valid(line)) => match decode_command(&line) {
                 Ok(cmd) => handler(cmd),
                 Err(err_resp) => err_resp,
@@ -181,14 +181,16 @@ impl IpcClient {
             _ => IpcError::Io(err.to_string()),
         })?;
 
-        configure_stream_timeouts(&stream, timeout);
+        let kernel_timeout = configure_stream_timeouts(&stream, timeout);
 
         stream
             .write_all(line.as_bytes())
             .and_then(|()| stream.flush())
             .map_err(|err| IpcError::Io(err.to_string()))?;
 
-        match read_bounded_line(&mut stream).map_err(|err| IpcError::Io(err.to_string()))? {
+        match read_bounded_line(&mut stream, timeout, kernel_timeout)
+            .map_err(|err| IpcError::Io(err.to_string()))?
+        {
             BoundedLine::Valid(resp_line) => Ok(decode_response(&resp_line)?),
             BoundedLine::TooLong(len) => Err(IpcError::Codec(IpcCodecError::LineTooLong {
                 len,
@@ -207,26 +209,79 @@ enum BoundedLine {
     InvalidUtf8,
 }
 
-fn read_bounded_line(stream: &mut Stream) -> io::Result<BoundedLine> {
+fn finish_bounded_line(buf: Vec<u8>) -> BoundedLine {
+    if buf.len() > MAX_IPC_LINE_BYTES {
+        return BoundedLine::TooLong(buf.len());
+    }
+    match String::from_utf8(buf) {
+        Ok(line) => BoundedLine::Valid(line),
+        Err(_) => BoundedLine::InvalidUtf8,
+    }
+}
+
+fn read_bounded_line(
+    stream: &mut Stream,
+    timeout: Duration,
+    kernel_timeout: bool,
+) -> io::Result<BoundedLine> {
+    if kernel_timeout {
+        return read_bounded_line_blocking(stream);
+    }
+    if stream.set_nonblocking(true).is_err() {
+        return read_bounded_line_blocking(stream);
+    }
+    let result = read_bounded_line_polling(stream, timeout);
+    let _ = stream.set_nonblocking(false);
+    result
+}
+
+fn read_bounded_line_blocking(stream: &mut Stream) -> io::Result<BoundedLine> {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::with_capacity(256);
     let max_read = u64::try_from(MAX_IPC_LINE_BYTES)
         .unwrap_or(u64::MAX)
         .saturating_add(1);
     reader.by_ref().take(max_read).read_until(b'\n', &mut buf)?;
-
-    if buf.len() > MAX_IPC_LINE_BYTES {
-        return Ok(BoundedLine::TooLong(buf.len()));
-    }
-    match String::from_utf8(buf) {
-        Ok(line) => Ok(BoundedLine::Valid(line)),
-        Err(_) => Ok(BoundedLine::InvalidUtf8),
-    }
+    Ok(finish_bounded_line(buf))
 }
 
-fn configure_stream_timeouts(stream: &Stream, timeout: Duration) {
-    let _ = stream.set_recv_timeout(Some(timeout));
+fn read_bounded_line_polling(stream: &mut Stream, timeout: Duration) -> io::Result<BoundedLine> {
+    let deadline = Instant::now() + timeout;
+    let mut buf = Vec::with_capacity(256);
+    let mut chunk = [0_u8; 256];
+    loop {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if let Some(nl) = chunk[..n].iter().position(|&b| b == b'\n') {
+                    buf.extend_from_slice(&chunk[..=nl]);
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > MAX_IPC_LINE_BYTES {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "IPC read timed out",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(finish_bounded_line(buf))
+}
+
+fn configure_stream_timeouts(stream: &Stream, timeout: Duration) -> bool {
+    let recv_ok = stream.set_recv_timeout(Some(timeout)).is_ok();
     let _ = stream.set_send_timeout(Some(timeout));
+    recv_ok
 }
 
 #[cfg(unix)]
@@ -435,13 +490,15 @@ mod tests {
 
         let name = to_local_socket_name(&sock)?;
         let mut raw_client = Stream::connect(name)?;
-        configure_stream_timeouts(&raw_client, DEFAULT_IPC_TIMEOUT);
+        let kernel_timeout = configure_stream_timeouts(&raw_client, DEFAULT_IPC_TIMEOUT);
         let mut payload = vec![b'x'; MAX_IPC_LINE_BYTES + 64];
         payload.push(b'\n');
         let _ = raw_client.write_all(&payload);
         let _ = raw_client.flush();
 
-        let BoundedLine::Valid(resp_line) = read_bounded_line(&mut raw_client)? else {
+        let BoundedLine::Valid(resp_line) =
+            read_bounded_line(&mut raw_client, DEFAULT_IPC_TIMEOUT, kernel_timeout)?
+        else {
             return Err("expected valid error response line".into());
         };
         let resp = decode_response(&resp_line)?;
@@ -470,6 +527,51 @@ mod tests {
         let handled =
             server.accept_once(DEFAULT_IPC_TIMEOUT, |_| IpcResponse::Ok { message: None })?;
         assert!(!handled);
+        Ok(())
+    }
+
+    #[test]
+    fn ipc_polling_read_handles_delayed_write_and_times_out_stalled_peer()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TestTempDir::new("pl")?;
+        let sock = tmp.path().join("s.sock");
+        let server = IpcServer::bind(&sock)?;
+
+        let name = to_local_socket_name(&sock)?;
+        let delayed_client = thread::spawn(move || -> io::Result<()> {
+            let mut client = Stream::connect(name)?;
+            thread::sleep(Duration::from_millis(20));
+            client.write_all(b"{\"status\":\"ok\"}\n")?;
+            client.flush()
+        });
+        let mut accepted = server.listener.accept()?;
+        let BoundedLine::Valid(line) =
+            read_bounded_line(&mut accepted, Duration::from_millis(400), false)?
+        else {
+            return Err("expected valid line from polling read".into());
+        };
+        assert_eq!(line, "{\"status\":\"ok\"}\n");
+        drop(accepted);
+        match delayed_client.join() {
+            Ok(res) => res?,
+            Err(_) => return Err("delayed client panicked".into()),
+        }
+
+        let name = to_local_socket_name(&sock)?;
+        let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
+        let stalled_client = thread::spawn(move || -> io::Result<()> {
+            let _client = Stream::connect(name)?;
+            let _ = hold_rx.recv();
+            Ok(())
+        });
+        let mut accepted = server.listener.accept()?;
+        let err = read_bounded_line(&mut accepted, Duration::from_millis(60), false).err();
+        let _ = hold_tx.send(());
+        match stalled_client.join() {
+            Ok(res) => res?,
+            Err(_) => return Err("stalled client panicked".into()),
+        }
+        assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::TimedOut));
         Ok(())
     }
 }

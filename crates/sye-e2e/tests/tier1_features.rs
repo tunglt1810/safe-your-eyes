@@ -130,6 +130,17 @@ fn test_t1_cli_02_print_default_config() {
         "Expected do_not_disturb.while_gaming=true, got {while_gaming:?}"
     );
 
+    let while_in_meeting = cfg
+        .get("do_not_disturb")
+        .and_then(toml::Value::as_table)
+        .and_then(|t| t.get("while_in_meeting"))
+        .and_then(toml::Value::as_bool);
+    assert_eq!(
+        while_in_meeting,
+        Some(true),
+        "Expected do_not_disturb.while_in_meeting=true, got {while_in_meeting:?}"
+    );
+
     let short_breaks = cfg
         .get("short_breaks")
         .and_then(toml::Value::as_array)

@@ -22,6 +22,7 @@ pub mod cozy {
     pub const STANDARD_BEZIER: (f32, f32, f32, f32) = (0.4, 0.0, 0.2, 1.0);
 
     pub const LIGHT_SURFACE: u32 = 0xFBF1E1;
+    pub const LIGHT_MUTED: u32 = 0xF3DFC8;
     pub const LIGHT_BORDER_EMPHASIZED: u32 = 0xDFCBB5;
     pub const LIGHT_TEXT_PRIMARY: u32 = 0x261101;
     pub const LIGHT_TEXT_SECONDARY: u32 = 0x5B4C3B;
@@ -34,6 +35,7 @@ pub mod cozy {
     pub const LIGHT_TRACK: u32 = 0xE6D2BC;
 
     pub const DARK_SURFACE: u32 = 0x231D16;
+    pub const DARK_MUTED: u32 = 0x30261D;
     pub const DARK_BORDER_EMPHASIZED: u32 = 0x52493F;
     pub const DARK_TEXT_PRIMARY: u32 = 0xFFFEF7;
     pub const DARK_TEXT_SECONDARY: u32 = 0xC2B7B1;

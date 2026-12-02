@@ -67,17 +67,32 @@ const PROGRESS_DRIFT_TOLERANCE_SECS: f64 = 1.25;
 
 #[cfg(any(target_os = "macos", windows))]
 mod banner_layout {
-    pub(crate) const BANNER_WIDTH: i32 = 368;
+    pub(crate) const BANNER_WIDTH: i32 = 380;
     pub(crate) const MIN_NOTICE_HEIGHT: i32 = 68;
     pub(crate) const PAD_X: i32 = 16;
-    pub(crate) const PAD_Y: i32 = 12;
+    pub(crate) const PAD_Y: i32 = 16;
     pub(crate) const ICON_SIZE: i32 = 36;
     pub(crate) const ICON_GAP: i32 = 12;
     pub(crate) const TEXT_X: i32 = PAD_X + ICON_SIZE + ICON_GAP;
     pub(crate) const LINE_GAP: i32 = 4;
-    pub(crate) const BADGE_WIDTH: i32 = 64;
+    pub(crate) const BADGE_MIN_WIDTH: i32 = 60;
+    pub(crate) const BADGE_MAX_WIDTH: i32 = 96;
     pub(crate) const BADGE_HEIGHT: i32 = 32;
+    pub(crate) const BADGE_PAD_X: i32 = 10;
     pub(crate) const BADGE_GAP: i32 = 12;
+    pub(crate) const PAUSE_ICON_W: i32 = 8;
+    pub(crate) const PAUSE_ICON_H: i32 = 10;
+    pub(crate) const PAUSE_ICON_GAP: i32 = 5;
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn clamp_badge_width(text_width: i32, held: bool) -> i32 {
+        let icon = if held {
+            PAUSE_ICON_W + PAUSE_ICON_GAP
+        } else {
+            0
+        };
+        (text_width + icon + BADGE_PAD_X * 2).clamp(BADGE_MIN_WIDTH, BADGE_MAX_WIDTH)
+    }
 }
 
 // Cozy v0.2.0 motion tokens (`tunglt1810/cozy`: `tokens/cozy.tokens.json`).
@@ -143,6 +158,7 @@ pub(crate) fn cozy_ease_in_t(t: f64) -> f64 {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct BannerPalette {
     pub(crate) surface: u32,
+    pub(crate) muted: u32,
     pub(crate) border: u32,
     pub(crate) title: u32,
     pub(crate) body: u32,
@@ -152,13 +168,28 @@ pub(crate) struct BannerPalette {
     pub(crate) urgent_bg: u32,
     pub(crate) urgent_border: u32,
     pub(crate) urgent_text: u32,
+    pub(crate) primary_hover: u32,
+    pub(crate) primary_pressed: u32,
+    pub(crate) secondary_hover: u32,
+    pub(crate) secondary_pressed: u32,
+    pub(crate) divider: u32,
     pub(crate) track: u32,
     pub(crate) fill: u32,
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ButtonVisualState {
+    Normal,
+    Hovered,
+    Pressed,
+    Active,
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) const COZY_LIGHT_PALETTE: BannerPalette = BannerPalette {
     surface: cozy::LIGHT_SURFACE,
+    muted: cozy::LIGHT_MUTED,
     border: cozy::LIGHT_BORDER_EMPHASIZED,
     title: cozy::LIGHT_TEXT_PRIMARY,
     body: cozy::LIGHT_TEXT_SECONDARY,
@@ -168,6 +199,11 @@ pub(crate) const COZY_LIGHT_PALETTE: BannerPalette = BannerPalette {
     urgent_bg: cozy::LIGHT_ACCENT,
     urgent_border: cozy::LIGHT_FOCUS_RING,
     urgent_text: cozy::LIGHT_ON_ACCENT,
+    primary_hover: 0xF39C73,
+    primary_pressed: 0xE27F52,
+    secondary_hover: cozy::LIGHT_TRACK,
+    secondary_pressed: 0xDCBE9E,
+    divider: 0xE8D6C2,
     track: cozy::LIGHT_TRACK,
     fill: cozy::LIGHT_ACCENT,
 };
@@ -175,6 +211,7 @@ pub(crate) const COZY_LIGHT_PALETTE: BannerPalette = BannerPalette {
 #[cfg(any(target_os = "macos", windows, test))]
 pub(crate) const COZY_DARK_PALETTE: BannerPalette = BannerPalette {
     surface: cozy::DARK_SURFACE,
+    muted: cozy::DARK_MUTED,
     border: cozy::DARK_BORDER_EMPHASIZED,
     title: cozy::DARK_TEXT_PRIMARY,
     body: cozy::DARK_TEXT_SECONDARY,
@@ -184,6 +221,11 @@ pub(crate) const COZY_DARK_PALETTE: BannerPalette = BannerPalette {
     urgent_bg: cozy::DARK_ACCENT,
     urgent_border: cozy::DARK_FOCUS_RING,
     urgent_text: cozy::DARK_ON_ACCENT,
+    primary_hover: 0xF39D75,
+    primary_pressed: 0xDF7E53,
+    secondary_hover: 0x3B3127,
+    secondary_pressed: 0x453A2F,
+    divider: 0x3A322A,
     track: cozy::DARK_TRACK,
     fill: cozy::DARK_ACCENT,
 };
@@ -205,6 +247,30 @@ impl BannerPalette {
             (self.urgent_bg, self.urgent_border, self.urgent_text)
         } else {
             (self.badge_bg, self.badge_border, self.badge_text)
+        }
+    }
+
+    #[must_use]
+    pub(crate) const fn button_colors(
+        self,
+        primary: bool,
+        state: ButtonVisualState,
+    ) -> (u32, Option<u32>, u32) {
+        if primary {
+            let bg = match state {
+                ButtonVisualState::Normal | ButtonVisualState::Active => self.urgent_bg,
+                ButtonVisualState::Hovered => self.primary_hover,
+                ButtonVisualState::Pressed => self.primary_pressed,
+            };
+            (bg, None, self.urgent_text)
+        } else {
+            let bg = match state {
+                ButtonVisualState::Normal => self.muted,
+                ButtonVisualState::Hovered => self.secondary_hover,
+                ButtonVisualState::Pressed => self.secondary_pressed,
+                ButtonVisualState::Active => self.track,
+            };
+            (bg, Some(self.border), self.title)
         }
     }
 }
@@ -716,6 +782,13 @@ pub(crate) const fn banner_starts_fresh(was_visible: bool, mode_changed: bool) -
     !was_visible || mode_changed
 }
 
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) const fn concentric_corner_radius(outer_radius: f64, inset: f64) -> f64 {
+    let r = outer_radius - inset;
+    if r > 0.0 { r } else { 0.0 }
+}
+
 /// Points on the rounded card edge, clockwise from the top-center, covering the
 /// last `remaining` fraction of the perimeter so the stroke ends at the top-center.
 #[cfg(any(windows, test))]
@@ -727,7 +800,7 @@ pub(crate) fn border_progress_polyline(
     remaining: f64,
 ) -> Vec<(f64, f64)> {
     use std::f64::consts::{FRAC_PI_2, PI};
-    const ARC_STEPS: usize = 12;
+    const ARC_STEPS: usize = 24;
 
     let remaining = remaining.clamp(0.0, 1.0);
     if remaining <= 0.0 {
@@ -988,30 +1061,30 @@ mod macos_impl {
     use objc2::{AnyThread, MainThreadMarker, MainThreadOnly, define_class, msg_send};
     use objc2_app_kit::{
         NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-        NSBackingStoreType, NSColor, NSEvent, NSFont, NSFontWeightBold, NSFontWeightRegular,
-        NSFontWeightSemibold, NSImage, NSImageView, NSLineBreakMode, NSPanel, NSResponder,
-        NSScreen, NSStatusWindowLevel, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
-        NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
-        NSWorkspace,
+        NSBackingStoreType, NSColor, NSCursor, NSEvent, NSFont, NSFontWeightBold,
+        NSFontWeightRegular, NSFontWeightSemibold, NSImage, NSImageView, NSLineBreakMode, NSPanel,
+        NSResponder, NSScreen, NSStatusWindowLevel, NSTextField, NSTrackingArea,
+        NSTrackingAreaOptions, NSView, NSWindow, NSWindowAnimationBehavior,
+        NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
     };
-    use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+    use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
     use objc2_foundation::{
         NSData, NSNumber, NSObject, NSPoint, NSRect, NSSize, NSString, ns_string,
     };
     use objc2_quartz_core::{
         CAAnimation, CABasicAnimation, CALayer, CAMediaTiming, CAMediaTimingFunction, CAShapeLayer,
-        CATransaction, kCACornerCurveContinuous, kCALineCapRound, kCAMediaTimingFunctionLinear,
+        CATransaction, kCACornerCurveCircular, kCALineCapRound, kCAMediaTimingFunctionLinear,
     };
     use sye_core::{PlatformError, ThemeMode};
 
     use super::banner_layout as layout;
     use super::{
         BANNER_SLIDE_IN_SECS, BANNER_SLIDE_OUT_SECS, BannerActions, BannerCommand, BannerPalette,
-        COZY_EASE_OUT, COZY_FAST_DURATION_SECS, PreBreakCountdown, ProgressTimeline,
-        banner_starts_fresh, buttons_armed, compute_macos_banner_origin, hover_freeze_ended,
-        hover_wants_hold, macos_slide_from_top_offset, push_banner_command, resolve_dark_mode,
-        select_banner_display,
+        ButtonVisualState, COZY_EASE_OUT, COZY_FAST_DURATION_SECS, PreBreakCountdown,
+        ProgressTimeline, banner_starts_fresh, buttons_armed, compute_macos_banner_origin,
+        concentric_corner_radius, hover_freeze_ended, hover_wants_hold,
+        macos_slide_from_top_offset, push_banner_command, resolve_dark_mode, select_banner_display,
     };
     use crate::theme_reveal::{quiet_ca, system_prefers_dark};
     use crate::tray::{ScreenRect, ns_rect_to_screen_rect};
@@ -1021,31 +1094,36 @@ mod macos_impl {
     const BANNER_WIDTH: f64 = layout::BANNER_WIDTH as f64;
     const MIN_NOTICE_HEIGHT: f64 = layout::MIN_NOTICE_HEIGHT as f64;
     const CORNER_RADIUS: f64 = 16.0;
-    const SHADOW_PAD_X: f64 = 16.0;
-    const SHADOW_PAD_TOP: f64 = 12.0;
-    const SHADOW_PAD_BOTTOM: f64 = 24.0;
-    const SHADOW_RADIUS: f64 = 8.0;
-    const SHADOW_OFFSET_Y: f64 = -4.0;
+    const SHADOW_PAD_X: f64 = 20.0;
+    const SHADOW_PAD_TOP: f64 = 14.0;
+    const SHADOW_PAD_BOTTOM: f64 = 28.0;
+    const SHADOW_RADIUS: f64 = 12.0;
+    const SHADOW_OFFSET_Y: f64 = -6.0;
     const PAD_X: f64 = layout::PAD_X as f64;
     const PAD_Y: f64 = layout::PAD_Y as f64;
     const ICON_SIZE: f64 = layout::ICON_SIZE as f64;
     const TEXT_X: f64 = layout::TEXT_X as f64;
     const LINE_GAP: f64 = layout::LINE_GAP as f64;
-    const BADGE_WIDTH: f64 = layout::BADGE_WIDTH as f64;
+    const BADGE_MIN_WIDTH: f64 = layout::BADGE_MIN_WIDTH as f64;
+    const BADGE_MAX_WIDTH: f64 = layout::BADGE_MAX_WIDTH as f64;
     const BADGE_HEIGHT: f64 = layout::BADGE_HEIGHT as f64;
+    const BADGE_PAD_X: f64 = layout::BADGE_PAD_X as f64;
     const BADGE_GAP: f64 = layout::BADGE_GAP as f64;
+    const PAUSE_ICON_W: f64 = layout::PAUSE_ICON_W as f64;
+    const PAUSE_ICON_H: f64 = layout::PAUSE_ICON_H as f64;
+    const PAUSE_ICON_GAP: f64 = layout::PAUSE_ICON_GAP as f64;
     const INNER_WIDTH: f64 = BANNER_WIDTH - PAD_X * 2.0;
     const BUTTON_HEIGHT: f64 = 32.0;
     const BUTTON_RADIUS: f64 = 8.0;
     const BUTTON_GAP: f64 = 8.0;
-    const MENU_GAP: f64 = 8.0;
+    const MENU_GAP: f64 = 12.0;
     const ROW_GAP: f64 = 12.0;
+    const BORDER_WIDTH: f64 = 1.0;
     const RING_WIDTH: f64 = 3.0;
     const SLIDE_OFFSET: f64 = 24.0;
     const PANEL_PAD_TOP: f64 = SHADOW_PAD_TOP + SLIDE_OFFSET;
     const COZY_EASE_IN: (f32, f32, f32, f32) = (0.4, 0.0, 1.0, 1.0);
     const FULL_TEXT_WIDTH: f64 = BANNER_WIDTH - TEXT_X - PAD_X;
-    const COUNTDOWN_TEXT_WIDTH: f64 = BANNER_WIDTH - TEXT_X - PAD_X - BADGE_GAP - BADGE_WIDTH;
     const MAX_FIT_HEIGHT: f64 = 10_000.0;
 
     static USER_DISMISSED: AtomicBool = AtomicBool::new(false);
@@ -1106,17 +1184,57 @@ mod macos_impl {
         }
     }
 
-    fn set_view_border_only(view: &NSView, border: &NSColor) {
-        if let Some(layer) = view.layer() {
-            // SAFETY: null background keeps the masked layer clear while `CALayer` retains `borderColor`.
-            unsafe {
-                let clear_cg: *const CGColor = ptr::null();
-                let (): () = msg_send![&*layer, setBackgroundColor: clear_cg];
-                let border_cg: *const CGColor = msg_send![border, CGColor];
-                let (): () = msg_send![&*layer, setBorderColor: border_cg];
-                layer.setBorderWidth(1.0);
-            }
+    fn set_shape_stroke_color(layer: &CAShapeLayer, color: &NSColor) {
+        // SAFETY: `NSColor.CGColor` returns a valid `CGColorRef` retained by `CAShapeLayer`.
+        unsafe {
+            let cg: *const CGColor = msg_send![color, CGColor];
+            let (): () = msg_send![layer, setStrokeColor: cg];
         }
+    }
+
+    fn set_shape_fill_color(layer: &CAShapeLayer, color: &NSColor) {
+        // SAFETY: `NSColor.CGColor` returns a valid `CGColorRef` retained by `CAShapeLayer`.
+        unsafe {
+            let cg: *const CGColor = msg_send![color, CGColor];
+            let (): () = msg_send![layer, setFillColor: cg];
+        }
+    }
+
+    fn build_clockwise_border_path(size: NSSize, inset: f64) -> CFRetained<CGMutablePath> {
+        let (left, bottom) = (inset, inset);
+        let (right, top) = (size.width - inset, size.height - inset);
+        let r = concentric_corner_radius(CORNER_RADIUS, inset);
+        let mid_x = size.width * 0.5;
+        let path = CGMutablePath::new();
+        // SAFETY: a null transform means the identity transform. The path runs clockwise on
+        // screen from the top-center so `strokeStart` drains toward that point.
+        unsafe {
+            let t = ptr::null();
+            CGMutablePath::move_to_point(Some(&path), t, mid_x, top);
+            CGMutablePath::add_arc_to_point(Some(&path), t, right, top, right, top - r, r);
+            CGMutablePath::add_arc_to_point(Some(&path), t, right, bottom, right - r, bottom, r);
+            CGMutablePath::add_arc_to_point(Some(&path), t, left, bottom, left, bottom + r, r);
+            CGMutablePath::add_arc_to_point(Some(&path), t, left, top, left + r, top, r);
+            CGMutablePath::add_line_to_point(Some(&path), t, mid_x, top);
+        }
+        path
+    }
+
+    fn build_pause_icon_path() -> CFRetained<CGMutablePath> {
+        let path = CGMutablePath::new();
+        let bar_w = 2.5;
+        let gap = PAUSE_ICON_W - bar_w * 2.0;
+        let left_bar = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(bar_w, PAUSE_ICON_H));
+        let right_bar = CGRect::new(
+            CGPoint::new(bar_w + gap, 0.0),
+            CGSize::new(bar_w, PAUSE_ICON_H),
+        );
+        // SAFETY: a null transform means the identity transform.
+        unsafe {
+            CGMutablePath::add_rounded_rect(Some(&path), ptr::null(), left_bar, 1.0, 1.0);
+            CGMutablePath::add_rounded_rect(Some(&path), ptr::null(), right_bar, 1.0, 1.0);
+        }
+        path
     }
 
     fn set_view_shadow(view: &NSView, shadow: &NSColor) {
@@ -1154,14 +1272,29 @@ mod macos_impl {
         layer.setShadowPath(Some(shadow_path));
     }
 
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum ButtonSlotId {
+        Action(usize),
+        Menu(usize),
+    }
+
     #[derive(Debug, Clone, Copy)]
     enum Hit {
         Command(BannerCommand),
         TogglePauseMenu,
     }
 
+    #[derive(Debug, Clone, Copy)]
+    struct HitEntry {
+        slot: ButtonSlotId,
+        rect: NSRect,
+        primary: bool,
+        active: bool,
+        hit: Hit,
+    }
+
     thread_local! {
-        static HITS: RefCell<Vec<(NSRect, Hit)>> = const { RefCell::new(Vec::new()) };
+        static HITS: RefCell<Vec<HitEntry>> = const { RefCell::new(Vec::new()) };
         static HOVER_HOLDS: Cell<bool> = const { Cell::new(false) };
         static COUNTDOWN_MODE: Cell<bool> = const { Cell::new(false) };
         static SHOWN_AT: Cell<Option<Instant>> = const { Cell::new(None) };
@@ -1169,6 +1302,15 @@ mod macos_impl {
         static HOVER_SENT: Cell<bool> = const { Cell::new(false) };
         static POINTER_SEEN: Cell<bool> = const { Cell::new(false) };
         static MENU_OPEN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn hit_at_point(point: NSPoint) -> Option<HitEntry> {
+        HITS.with(|hits| {
+            hits.borrow()
+                .iter()
+                .find(|entry| rect_contains(entry.rect, point))
+                .copied()
+        })
     }
 
     // Tracking-area enter/exit pairs drop or reorder on fast pointer moves, so the hold follows
@@ -1179,6 +1321,14 @@ mod macos_impl {
         };
         let rect = window.convertRectToScreen(view.convertRect_toView(view.bounds(), None));
         rect_contains(rect, NSEvent::mouseLocation())
+    }
+
+    fn pointer_point_in_view(view: &NSView) -> Option<NSPoint> {
+        let window = view.window()?;
+        let screen_pt = NSEvent::mouseLocation();
+        let win_rect = window.convertRectFromScreen(NSRect::new(screen_pt, NSSize::ZERO));
+        let local_pt = view.convertPoint_fromView(win_rect.origin, None);
+        rect_contains(view.bounds(), local_pt).then_some(local_pt)
     }
 
     fn sync_hover_hold(inside: bool, closing: bool) -> Option<bool> {
@@ -1205,22 +1355,36 @@ mod macos_impl {
         BANNER.with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut()
                 && let Some(banner) = slot.as_mut()
-                && let Some(want) =
-                    sync_hover_hold(pointer_inside(&banner.click_shield), banner.closing)
             {
-                banner.set_pointer_hold(want);
+                let inside = pointer_inside(&banner.click_shield);
+                if let Some(want) = sync_hover_hold(inside, banner.closing) {
+                    banner.set_pointer_hold(want);
+                }
+                if !inside && (banner.hovered_slot.is_some() || banner.pressed_slot.is_some()) {
+                    banner.pressed_slot = None;
+                    banner.update_hover_state(None, true);
+                }
             }
         });
     }
 
-    fn on_pointer_event(view: &NSView) {
+    fn on_pointer_event(view: &NSView, event: &NSEvent) {
         POINTER_SEEN.with(|c| c.set(true));
+        let point = view.convertPoint_fromView(event.locationInWindow(), None);
         BANNER.with(|slot| {
             if let Ok(mut slot) = slot.try_borrow_mut()
                 && let Some(banner) = slot.as_mut()
-                && let Some(want) = sync_hover_hold(pointer_inside(view), banner.closing)
             {
-                banner.set_pointer_hold(want);
+                let inside = pointer_inside(view);
+                if let Some(want) = sync_hover_hold(inside, banner.closing) {
+                    banner.set_pointer_hold(want);
+                }
+                let local = if banner.closing || !inside {
+                    None
+                } else {
+                    Some(point)
+                };
+                banner.update_hover_state(local, !banner.closing);
             }
         });
     }
@@ -1257,19 +1421,71 @@ mod macos_impl {
                     if let Some(window) = self.window() {
                         window.orderOut(None);
                     }
+                    NSCursor::arrowCursor().set();
                     return;
                 }
                 let point = self.convertPoint_fromView(event.locationInWindow(), None);
-                let hit = HITS.with(|hits| {
-                    hits.borrow()
-                        .iter()
-                        .find(|(rect, _)| rect_contains(*rect, point))
-                        .map(|(_, hit)| *hit)
+                let hit = hit_at_point(point);
+                BANNER.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut()
+                        && let Some(banner) = guard.as_mut()
+                        && !banner.closing
+                    {
+                        banner.hovered_slot = hit.map(|e| e.slot);
+                        banner.pressed_slot = hit.map(|e| e.slot);
+                        banner.refresh_button_styles();
+                    }
                 });
-                if !armed() {
+            }
+
+            #[unsafe(method(mouseDragged:))]
+            fn mouse_dragged(&self, event: &NSEvent) {
+                if !COUNTDOWN_MODE.with(Cell::get) {
                     return;
                 }
-                match hit {
+                let point = self.convertPoint_fromView(event.locationInWindow(), None);
+                BANNER.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut()
+                        && let Some(banner) = guard.as_mut()
+                        && !banner.closing
+                    {
+                        banner.update_hover_state(Some(point), true);
+                    }
+                });
+            }
+
+            #[unsafe(method(mouseUp:))]
+            fn mouse_up(&self, event: &NSEvent) {
+                if !COUNTDOWN_MODE.with(Cell::get) {
+                    return;
+                }
+                let point = self.convertPoint_fromView(event.locationInWindow(), None);
+                let hit_now = hit_at_point(point);
+                let triggered = BANNER.with(|slot| {
+                    let Ok(mut guard) = slot.try_borrow_mut() else {
+                        return None;
+                    };
+                    let banner = guard.as_mut()?;
+                    let was_pressed = banner.pressed_slot.take();
+                    banner.hovered_slot = hit_now.map(|e| e.slot);
+                    banner.refresh_button_styles();
+                    if banner.hovered_slot.is_some() {
+                        NSCursor::pointingHandCursor().set();
+                    } else {
+                        NSCursor::arrowCursor().set();
+                    }
+                    if !banner.closing
+                        && armed()
+                        && let Some(pressed) = was_pressed
+                        && let Some(entry) = hit_now
+                        && entry.slot == pressed
+                    {
+                        Some(entry.hit)
+                    } else {
+                        None
+                    }
+                });
+                match triggered {
                     Some(Hit::Command(cmd)) => push_banner_command(cmd),
                     Some(Hit::TogglePauseMenu) => toggle_pause_menu(),
                     None => {}
@@ -1277,18 +1493,34 @@ mod macos_impl {
             }
 
             #[unsafe(method(mouseEntered:))]
-            fn mouse_entered(&self, _event: &NSEvent) {
-                on_pointer_event(self);
+            fn mouse_entered(&self, event: &NSEvent) {
+                on_pointer_event(self, event);
             }
 
             #[unsafe(method(mouseExited:))]
-            fn mouse_exited(&self, _event: &NSEvent) {
-                on_pointer_event(self);
+            fn mouse_exited(&self, event: &NSEvent) {
+                on_pointer_event(self, event);
             }
 
             #[unsafe(method(mouseMoved:))]
-            fn mouse_moved(&self, _event: &NSEvent) {
-                on_pointer_event(self);
+            fn mouse_moved(&self, event: &NSEvent) {
+                on_pointer_event(self, event);
+            }
+        }
+    );
+
+    define_class!(
+        #[unsafe(super(NSView, NSResponder, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "SyePreBreakBannerStrokeView"]
+        struct BannerStrokeView;
+
+        impl BannerStrokeView {
+            // Let mouse tracking and button clicks pass straight through to `card_view` and
+            // `click_shield` while keeping the border/progress layers above all card subviews.
+            #[unsafe(method(hitTest:))]
+            fn hit_test(&self, _point: NSPoint) -> *mut NSView {
+                ptr::null_mut()
             }
         }
     );
@@ -1336,22 +1568,24 @@ mod macos_impl {
             Self { view, label }
         }
 
-        fn place(&self, frame: NSRect, text: &str, primary: bool, palette: BannerPalette) {
-            let (bg, border, fg) = if primary {
-                (
-                    srgb_color(palette.urgent_bg),
-                    srgb_color(palette.urgent_border),
-                    srgb_color(palette.urgent_text),
-                )
-            } else {
-                (
-                    srgb_color(palette.surface),
-                    srgb_color(palette.border),
-                    srgb_color(palette.title),
-                )
-            };
-            quiet_ca(|| set_view_colors(&self.view, &bg, Some(&border)));
+        fn set_style(&self, primary: bool, state: ButtonVisualState, palette: BannerPalette) {
+            let (bg_hex, border_hex, fg_hex) = palette.button_colors(primary, state);
+            let bg = srgb_color(bg_hex);
+            let border = border_hex.map(srgb_color);
+            let fg = srgb_color(fg_hex);
+            quiet_ca(|| set_view_colors(&self.view, &bg, border.as_deref()));
             self.label.setTextColor(Some(&fg));
+        }
+
+        fn place(
+            &self,
+            frame: NSRect,
+            text: &str,
+            primary: bool,
+            state: ButtonVisualState,
+            palette: BannerPalette,
+        ) {
+            self.set_style(primary, state, palette);
             self.label.setStringValue(&NSString::from_str(text));
             self.view.setFrame(frame);
             let max_w = (frame.size.width - 8.0).max(0.0);
@@ -1376,16 +1610,21 @@ mod macos_impl {
         root_view: Retained<NSView>,
         shadow_view: Retained<NSView>,
         card_view: Retained<NSView>,
+        stroke_view: Retained<BannerStrokeView>,
         icon_view: Option<Retained<NSImageView>>,
         title_label: Retained<NSTextField>,
         body_label: Retained<NSTextField>,
         badge_view: Retained<NSView>,
         badge_label: Retained<NSTextField>,
+        pause_icon_layer: Retained<CAShapeLayer>,
+        border_layer: Retained<CAShapeLayer>,
         ring_layer: Retained<CAShapeLayer>,
+        menu_divider: Retained<NSView>,
         buttons: [BannerButton; 3],
         menu_items: [BannerButton; 3],
         click_shield: Retained<BannerClickView>,
         card_size: NSSize,
+        badge_width: f64,
         last_summary: String,
         last_body: String,
         last_accessible: String,
@@ -1400,6 +1639,8 @@ mod macos_impl {
         freeze_remaining_secs: Option<u64>,
         last_reduce_motion: bool,
         menu_open: bool,
+        hovered_slot: Option<ButtonSlotId>,
+        pressed_slot: Option<ButtonSlotId>,
         layout_dirty: bool,
         closing: bool,
         slide_headroom: bool,
@@ -1466,10 +1707,11 @@ mod macos_impl {
             shadow_view.setWantsLayer(true);
             if let Some(layer) = shadow_view.layer() {
                 layer.setCornerRadius(CORNER_RADIUS);
-                // SAFETY: `kCACornerCurveContinuous` is an immutable QuartzCore constant.
-                layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+                // SAFETY: `kCACornerCurveCircular` is an immutable QuartzCore constant.
+                layer.setCornerCurve(unsafe { kCACornerCurveCircular });
                 layer.setMasksToBounds(false);
             }
+            clear_view_background(&shadow_view);
             set_shadow_path(&shadow_view, initial_card_size);
             root_view.addSubview(&shadow_view);
 
@@ -1477,8 +1719,8 @@ mod macos_impl {
             card_view.setWantsLayer(true);
             if let Some(layer) = card_view.layer() {
                 layer.setCornerRadius(CORNER_RADIUS);
-                // SAFETY: `kCACornerCurveContinuous` is an immutable QuartzCore constant.
-                layer.setCornerCurve(unsafe { kCACornerCurveContinuous });
+                // SAFETY: `kCACornerCurveCircular` is an immutable QuartzCore constant.
+                layer.setCornerCurve(unsafe { kCACornerCurveCircular });
                 layer.setMasksToBounds(true);
             }
             shadow_view.addSubview(&card_view);
@@ -1511,7 +1753,9 @@ mod macos_impl {
             body_label.setSelectable(false);
             body_label.setFont(Some(&body_font));
             body_label.setMaximumNumberOfLines(2);
-            body_label.setPreferredMaxLayoutWidth(COUNTDOWN_TEXT_WIDTH);
+            body_label.setPreferredMaxLayoutWidth(
+                BANNER_WIDTH - TEXT_X - PAD_X - BADGE_GAP - BADGE_MIN_WIDTH,
+            );
             if let Some(cell) = body_label.cell() {
                 cell.setTruncatesLastVisibleLine(true);
             }
@@ -1519,7 +1763,7 @@ mod macos_impl {
 
             let badge_rect = NSRect::new(
                 NSPoint::new(0.0, 0.0),
-                NSSize::new(BADGE_WIDTH, BADGE_HEIGHT),
+                NSSize::new(BADGE_MIN_WIDTH, BADGE_HEIGHT),
             );
             let badge_view = NSView::initWithFrame(NSView::alloc(mtm), badge_rect);
             badge_view.setWantsLayer(true);
@@ -1531,7 +1775,23 @@ mod macos_impl {
             badge_label.setFont(Some(&badge_font));
             badge_label.setMaximumNumberOfLines(1);
             badge_view.addSubview(&badge_label);
+
+            let pause_icon_layer = CAShapeLayer::new();
+            let pause_path = build_pause_icon_path();
+            let pause_cg: &CGPath = &pause_path;
+            quiet_ca(|| {
+                pause_icon_layer.setPath(Some(pause_cg));
+                pause_icon_layer.setHidden(true);
+                if let Some(badge_layer) = badge_view.layer() {
+                    badge_layer.addSublayer(&pause_icon_layer);
+                }
+            });
             card_view.addSubview(&badge_view);
+
+            let menu_divider = NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO);
+            menu_divider.setWantsLayer(true);
+            menu_divider.setHidden(true);
+            card_view.addSubview(&menu_divider);
 
             let buttons = [
                 BannerButton::new(mtm, &card_view, &button_font),
@@ -1544,19 +1804,38 @@ mod macos_impl {
                 BannerButton::new(mtm, &card_view, &button_font),
             ];
 
+            // SAFETY: `BannerStrokeView` inherits `-[NSView initWithFrame:]` with no custom ivars.
+            let stroke_view: Retained<BannerStrokeView> = unsafe {
+                msg_send![BannerStrokeView::alloc(mtm), initWithFrame: initial_card_rect]
+            };
+            stroke_view.setWantsLayer(true);
+            if let Some(layer) = stroke_view.layer() {
+                layer.setMasksToBounds(false);
+            }
+            clear_view_background(&stroke_view);
+            shadow_view.addSubview(&stroke_view);
+
+            let border_layer = CAShapeLayer::new();
             let ring_layer = CAShapeLayer::new();
             quiet_ca(|| {
+                border_layer.setLineWidth(BORDER_WIDTH);
+                border_layer.setZPosition(0.0);
                 ring_layer.setLineWidth(RING_WIDTH);
+                ring_layer.setZPosition(1.0);
                 // SAFETY: `kCALineCapRound` is an immutable QuartzCore constant.
                 ring_layer.setLineCap(unsafe { kCALineCapRound });
                 // SAFETY: a null `CGColorRef` disables the shape fill.
                 unsafe {
                     let clear_cg: *const CGColor = ptr::null();
+                    let (): () = msg_send![&*border_layer, setFillColor: clear_cg];
                     let (): () = msg_send![&*ring_layer, setFillColor: clear_cg];
                 }
                 ring_layer.setStrokeStart(1.0);
-                if let Some(card_layer) = card_view.layer() {
-                    card_layer.addSublayer(&ring_layer);
+                // Place border and ring inside a dedicated transparent `NSView` stacked above
+                // `card_view` so AppKit never orders `card_view`'s backing layer above them.
+                if let Some(stroke_layer) = stroke_view.layer() {
+                    stroke_layer.addSublayer(&border_layer);
+                    stroke_layer.addSublayer(&ring_layer);
                 }
             });
 
@@ -1585,16 +1864,21 @@ mod macos_impl {
                 root_view,
                 shadow_view,
                 card_view,
+                stroke_view,
                 icon_view,
                 title_label,
                 body_label,
                 badge_view,
                 badge_label,
+                pause_icon_layer,
+                border_layer,
                 ring_layer,
+                menu_divider,
                 buttons,
                 menu_items,
                 click_shield,
                 card_size: initial_card_size,
+                badge_width: BADGE_MIN_WIDTH,
                 last_summary: String::new(),
                 last_body: String::new(),
                 last_accessible: String::new(),
@@ -1609,6 +1893,8 @@ mod macos_impl {
                 freeze_remaining_secs: None,
                 last_reduce_motion: false,
                 menu_open: false,
+                hovered_slot: None,
+                pressed_slot: None,
                 layout_dirty: false,
                 closing: false,
                 slide_headroom: true,
@@ -1636,6 +1922,84 @@ mod macos_impl {
             self.panel.setFrame_display(frame, self.panel.isVisible());
         }
 
+        fn button_visual_state(&self, slot: ButtonSlotId, active: bool) -> ButtonVisualState {
+            if self.pressed_slot == Some(slot) && self.hovered_slot == Some(slot) {
+                ButtonVisualState::Pressed
+            } else if self.hovered_slot == Some(slot) {
+                ButtonVisualState::Hovered
+            } else if active {
+                ButtonVisualState::Active
+            } else {
+                ButtonVisualState::Normal
+            }
+        }
+
+        fn apply_slot_style(
+            &self,
+            slot: ButtonSlotId,
+            primary: bool,
+            active: bool,
+            palette: BannerPalette,
+        ) {
+            let state = self.button_visual_state(slot, active);
+            match slot {
+                ButtonSlotId::Action(idx) => {
+                    if let Some(btn) = self.buttons.get(idx) {
+                        btn.set_style(primary, state, palette);
+                    }
+                }
+                ButtonSlotId::Menu(idx) => {
+                    if let Some(btn) = self.menu_items.get(idx) {
+                        btn.set_style(primary, state, palette);
+                    }
+                }
+            }
+        }
+
+        fn refresh_button_styles(&self) {
+            let palette = BannerPalette::for_dark(self.last_dark.unwrap_or(false));
+            HITS.with(|hits| {
+                for entry in hits.borrow().iter() {
+                    self.apply_slot_style(entry.slot, entry.primary, entry.active, palette);
+                }
+            });
+        }
+
+        fn update_hover_state(&mut self, point_in_card: Option<NSPoint>, update_cursor: bool) {
+            let new_hovered = if COUNTDOWN_MODE.with(Cell::get) {
+                point_in_card.and_then(hit_at_point).map(|entry| entry.slot)
+            } else {
+                None
+            };
+            if self.hovered_slot != new_hovered {
+                self.hovered_slot = new_hovered;
+                self.refresh_button_styles();
+            }
+            if update_cursor {
+                if self.hovered_slot.is_some() || self.pressed_slot.is_some() {
+                    NSCursor::pointingHandCursor().set();
+                } else {
+                    NSCursor::arrowCursor().set();
+                }
+            }
+        }
+
+        fn sync_layer_scales(&self) {
+            let scale = self
+                .panel
+                .screen()
+                .map_or_else(
+                    || self.panel.backingScaleFactor(),
+                    |s| s.backingScaleFactor(),
+                )
+                .max(1.0);
+            quiet_ca(|| {
+                self.border_layer.setContentsScale(scale);
+                self.ring_layer.setContentsScale(scale);
+                self.pause_icon_layer.setContentsScale(scale);
+            });
+        }
+
         fn apply_card_theme(&self, dark: bool, palette: BannerPalette) {
             // SAFETY: `NSAppearanceNameDarkAqua` and `NSAppearanceNameAqua` are immutable AppKit constants.
             let appearance_name = unsafe {
@@ -1650,10 +2014,11 @@ mod macos_impl {
 
             let surface = srgb_color(palette.surface);
             let border = srgb_color(palette.border);
+            let divider = srgb_color(palette.divider);
             let shadow = if dark {
-                srgb_color_alpha(0x18140E, 0.48)
+                srgb_color_alpha(0x18140E, 0.42)
             } else {
-                srgb_color_alpha(0x6E4A2A, 0.22)
+                srgb_color_alpha(0x6E4A2A, 0.18)
             };
             let title = srgb_color(palette.title);
             let body = srgb_color(palette.body);
@@ -1662,52 +2027,32 @@ mod macos_impl {
             self.body_label.setTextColor(Some(&body));
             quiet_ca(|| {
                 clear_view_background(&self.root_view);
-                set_view_colors(&self.shadow_view, &surface, None);
+                clear_view_background(&self.shadow_view);
+                clear_view_background(&self.stroke_view);
                 set_view_shadow(&self.shadow_view, &shadow);
-                set_view_border_only(&self.card_view, &border);
+                set_view_colors(&self.card_view, &surface, None);
+                set_shape_stroke_color(&self.border_layer, &border);
+                set_view_colors(&self.menu_divider, &divider, None);
             });
         }
 
         fn set_ring_color(&self, color: &NSColor) {
-            // SAFETY: `NSColor.CGColor` returns a valid `CGColorRef` retained by `CAShapeLayer`.
-            unsafe {
-                let cg: *const CGColor = msg_send![color, CGColor];
-                let (): () = msg_send![&*self.ring_layer, setStrokeColor: cg];
-            }
+            set_shape_stroke_color(&self.ring_layer, color);
         }
 
-        fn set_ring_path(&self, size: NSSize) {
-            let inset = RING_WIDTH * 0.5;
-            let (left, bottom) = (inset, inset);
-            let (right, top) = (size.width - inset, size.height - inset);
-            let r = (CORNER_RADIUS - inset).max(0.0);
-            let mid_x = size.width * 0.5;
-            let path = CGMutablePath::new();
-            // SAFETY: a null transform means the identity transform. The path runs clockwise on
-            // screen from the top-center so `strokeStart` drains toward that point.
-            unsafe {
-                let t = ptr::null();
-                CGMutablePath::move_to_point(Some(&path), t, mid_x, top);
-                CGMutablePath::add_arc_to_point(Some(&path), t, right, top, right, top - r, r);
-                CGMutablePath::add_arc_to_point(
-                    Some(&path),
-                    t,
-                    right,
-                    bottom,
-                    right - r,
-                    bottom,
-                    r,
-                );
-                CGMutablePath::add_arc_to_point(Some(&path), t, left, bottom, left, bottom + r, r);
-                CGMutablePath::add_arc_to_point(Some(&path), t, left, top, left + r, top, r);
-                CGMutablePath::add_line_to_point(Some(&path), t, mid_x, top);
-            }
-            let cg_path: &CGPath = &path;
+        fn set_border_and_ring_paths(&self, size: NSSize) {
+            let border_path = build_clockwise_border_path(size, BORDER_WIDTH * 0.5);
+            let ring_path = build_clockwise_border_path(size, RING_WIDTH * 0.5);
+            let border_cg: &CGPath = &border_path;
+            let ring_cg: &CGPath = &ring_path;
+            let frame = CGRect::new(CGPoint::new(0.0, 0.0), size);
             quiet_ca(|| {
-                self.ring_layer
-                    .setFrame(CGRect::new(CGPoint::new(0.0, 0.0), size));
-                self.ring_layer.setPath(Some(cg_path));
+                self.border_layer.setFrame(frame);
+                self.border_layer.setPath(Some(border_cg));
+                self.ring_layer.setFrame(frame);
+                self.ring_layer.setPath(Some(ring_cg));
             });
+            self.sync_layer_scales();
         }
 
         fn set_ring_static(&self, remaining_ratio: f64) {
@@ -1863,6 +2208,9 @@ mod macos_impl {
                 return;
             };
             self.closing = true;
+            if self.hovered_slot.take().is_some() || self.pressed_slot.take().is_some() {
+                NSCursor::arrowCursor().set();
+            }
             self.panel.setIgnoresMouseEvents(true);
             self.set_slide_headroom(true);
             let (x1, y1, x2, y2) = COZY_EASE_IN;
@@ -1994,21 +2342,32 @@ mod macos_impl {
             });
             quiet_ca(|| self.set_ring_color(&ring_color));
 
-            let badge_str = if held {
-                format!("\u{23F8} {}", countdown.badge_text())
+            let held_icon_w = if held {
+                PAUSE_ICON_W + PAUSE_ICON_GAP
             } else {
-                countdown.badge_text()
+                0.0
             };
-            self.badge_label
-                .setStringValue(&NSString::from_str(&badge_str));
+            let max_lbl_w = (self.badge_width - BADGE_PAD_X * 2.0 - held_icon_w).max(0.0);
             let fit = self
                 .badge_label
-                .sizeThatFits(NSSize::new(BADGE_WIDTH - 8.0, BADGE_HEIGHT));
-            let lbl_w = fit.width.ceil().min(BADGE_WIDTH - 8.0);
+                .sizeThatFits(NSSize::new(max_lbl_w, BADGE_HEIGHT));
+            let lbl_w = fit.width.ceil().min(max_lbl_w);
             let lbl_h = fit.height.ceil().min(BADGE_HEIGHT);
+            let content_w = lbl_w + held_icon_w;
+            let start_x = ((self.badge_width - content_w) * 0.5).round();
+            quiet_ca(|| {
+                self.pause_icon_layer.setHidden(!held);
+                if held {
+                    self.pause_icon_layer.setFrame(CGRect::new(
+                        CGPoint::new(start_x, ((BADGE_HEIGHT - PAUSE_ICON_H) * 0.5).round()),
+                        CGSize::new(PAUSE_ICON_W, PAUSE_ICON_H),
+                    ));
+                    set_shape_fill_color(&self.pause_icon_layer, &badge_text);
+                }
+            });
             self.badge_label.setFrame(NSRect::new(
                 NSPoint::new(
-                    ((BADGE_WIDTH - lbl_w) * 0.5).round(),
+                    start_x + held_icon_w,
                     ((BADGE_HEIGHT - lbl_h) * 0.5).round(),
                 ),
                 NSSize::new(lbl_w, lbl_h),
@@ -2057,6 +2416,7 @@ mod macos_impl {
             for button in self.buttons.iter().chain(self.menu_items.iter()) {
                 button.view.setHidden(true);
             }
+            self.menu_divider.setHidden(true);
             let mut hits = Vec::new();
             let Some(actions) = actions.filter(|a| a.controls.any()) else {
                 HITS.with(|h| *h.borrow_mut() = hits);
@@ -2075,9 +2435,24 @@ mod macos_impl {
                     #[expect(clippy::cast_precision_loss, reason = "idx is at most 2")]
                     let x = PAD_X + (w + BUTTON_GAP) * idx as f64;
                     let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, BUTTON_HEIGHT));
-                    self.menu_items[idx].place(frame, text, false, palette);
-                    hits.push((frame, Hit::Command(BannerCommand::Pause { minutes })));
+                    let slot = ButtonSlotId::Menu(idx);
+                    let state = self.button_visual_state(slot, false);
+                    let hit = Hit::Command(BannerCommand::Pause { minutes });
+                    self.menu_items[idx].place(frame, text, false, state, palette);
+                    hits.push(HitEntry {
+                        slot,
+                        rect: frame,
+                        primary: false,
+                        active: false,
+                        hit,
+                    });
                 }
+                let divider_y = (y + BUTTON_HEIGHT + (MENU_GAP - 1.0) * 0.5).round();
+                self.menu_divider.setFrame(NSRect::new(
+                    NSPoint::new(PAD_X, divider_y),
+                    NSSize::new(INNER_WIDTH, 1.0),
+                ));
+                self.menu_divider.setHidden(false);
                 y += BUTTON_HEIGHT + MENU_GAP;
             }
 
@@ -2090,29 +2465,43 @@ mod macos_impl {
                     "\u{25BE}"
                 }
             );
-            let mut row: Vec<(String, bool, Hit)> = Vec::new();
+            let mut row: Vec<(String, bool, bool, Hit)> = Vec::new();
             if let Some(text) = &labels.postpone {
-                row.push((text.clone(), true, Hit::Command(BannerCommand::Postpone)));
+                row.push((
+                    text.clone(),
+                    true,
+                    false,
+                    Hit::Command(BannerCommand::Postpone),
+                ));
             }
             if actions.controls.can_skip {
                 row.push((
                     labels.skip.to_owned(),
                     false,
+                    false,
                     Hit::Command(BannerCommand::Skip),
                 ));
             }
             if actions.controls.can_pause {
-                row.push((pause_text, false, Hit::TogglePauseMenu));
+                row.push((pause_text, false, self.menu_open, Hit::TogglePauseMenu));
             }
             #[expect(clippy::cast_precision_loss, reason = "at most 3 buttons")]
             let count = row.len() as f64;
             let w = (INNER_WIDTH - BUTTON_GAP * (count - 1.0)) / count;
-            for (idx, (text, primary, hit)) in row.into_iter().enumerate() {
+            for (idx, (text, primary, active, hit)) in row.into_iter().enumerate() {
                 #[expect(clippy::cast_precision_loss, reason = "idx is at most 2")]
                 let x = PAD_X + (w + BUTTON_GAP) * idx as f64;
                 let frame = NSRect::new(NSPoint::new(x, y), NSSize::new(w, BUTTON_HEIGHT));
-                self.buttons[idx].place(frame, &text, primary, palette);
-                hits.push((frame, hit));
+                let slot = ButtonSlotId::Action(idx);
+                let state = self.button_visual_state(slot, active);
+                self.buttons[idx].place(frame, &text, primary, state, palette);
+                hits.push(HitEntry {
+                    slot,
+                    rect: frame,
+                    primary,
+                    active,
+                    hit,
+                });
             }
             HITS.with(|h| *h.borrow_mut() = hits);
             y + BUTTON_HEIGHT + ROW_GAP - PAD_Y
@@ -2159,7 +2548,24 @@ mod macos_impl {
                 SHOWN_AT.with(|c| c.set(Some(Instant::now())));
                 self.ring_frozen = false;
                 self.freeze_remaining_secs = None;
+                self.hovered_slot = None;
+                self.pressed_slot = None;
             }
+
+            let held = actions.is_some_and(|a| a.held);
+            let new_badge_width = if let Some(cd) = countdown {
+                self.badge_label
+                    .setStringValue(&NSString::from_str(&cd.badge_text()));
+                let fit = self
+                    .badge_label
+                    .sizeThatFits(NSSize::new(BADGE_MAX_WIDTH, BADGE_HEIGHT));
+                f64::from(layout::clamp_badge_width(fit.width.ceil() as i32, held))
+            } else {
+                BADGE_MIN_WIDTH
+            };
+            let badge_width_changed =
+                has_countdown && (new_badge_width - self.badge_width).abs() > 0.5;
+            self.badge_width = new_badge_width;
 
             let theme_changed = self.last_dark != Some(dark);
             if theme_changed {
@@ -2199,6 +2605,7 @@ mod macos_impl {
                 || mode_changed
                 || actions_changed
                 || theme_changed
+                || badge_width_changed
                 || std::mem::take(&mut self.layout_dirty);
             if actions_changed {
                 self.last_actions = actions.cloned();
@@ -2206,7 +2613,7 @@ mod macos_impl {
             if needs_layout {
                 self.last_has_countdown = has_countdown;
                 let text_width = if has_countdown {
-                    COUNTDOWN_TEXT_WIDTH
+                    BANNER_WIDTH - TEXT_X - PAD_X - BADGE_GAP - self.badge_width
                 } else {
                     FULL_TEXT_WIDTH
                 };
@@ -2255,9 +2662,11 @@ mod macos_impl {
                 quiet_ca(|| set_shadow_path(&self.shadow_view, card_size));
                 self.card_view
                     .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), card_size));
+                self.stroke_view
+                    .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), card_size));
                 self.click_shield
                     .setFrame(NSRect::new(NSPoint::new(0.0, 0.0), card_size));
-                self.set_ring_path(card_size);
+                self.set_border_and_ring_paths(card_size);
                 quiet_ca(|| self.ring_layer.setHidden(!has_countdown));
                 if let Some(icon_view) = &self.icon_view {
                     let icon_y = (row_bottom + (row_h - ICON_SIZE) * 0.5).round();
@@ -2280,17 +2689,16 @@ mod macos_impl {
 
                 self.badge_view.setHidden(!has_countdown);
                 if has_countdown {
-                    let badge_x = BANNER_WIDTH - PAD_X - BADGE_WIDTH;
+                    let badge_x = BANNER_WIDTH - PAD_X - self.badge_width;
                     let badge_y = (row_bottom + (row_h - BADGE_HEIGHT) * 0.5).round();
                     self.badge_view.setFrame(NSRect::new(
                         NSPoint::new(badge_x, badge_y),
-                        NSSize::new(BADGE_WIDTH, BADGE_HEIGHT),
+                        NSSize::new(self.badge_width, BADGE_HEIGHT),
                     ));
                 }
             }
 
             if let Some(cd) = countdown {
-                let held = actions.is_some_and(|a| a.held);
                 self.apply_countdown_style(
                     cd,
                     held,
@@ -2325,6 +2733,7 @@ mod macos_impl {
             if needs_layout || origin_changed || height_changed {
                 self.panel
                     .setFrame_display(NSRect::new(NSPoint::new(ox, oy), panel_size), was_visible);
+                self.sync_layer_scales();
             }
             if !was_visible {
                 if let Some(layer) = self.shadow_view.layer() {
@@ -2356,6 +2765,9 @@ mod macos_impl {
 
     impl Drop for PreBreakBanner {
         fn drop(&mut self) {
+            if self.hovered_slot.is_some() || self.pressed_slot.is_some() {
+                NSCursor::arrowCursor().set();
+            }
             self.panel.orderOut(None);
             HITS.with(|h| h.borrow_mut().clear());
             HOVER_HOLDS.with(|c| c.set(false));
@@ -2383,6 +2795,8 @@ mod macos_impl {
                         banner.set_pointer_hold(want);
                     }
                     banner.relayout(mtm);
+                    let local = pointer_point_in_view(&banner.click_shield);
+                    banner.update_hover_state(local, true);
                 }
             });
         });
@@ -2554,25 +2968,28 @@ mod windows_impl {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CS_DROPSHADOW, CreateWindowExW, DI_NORMAL, DefWindowProcW, DestroyIcon, DestroyWindow,
         DrawIconEx, GCL_STYLE, GetClientRect, GetCursorPos, GetWindowRect, HICON, HWND_TOPMOST,
-        IDC_ARROW, IMAGE_ICON, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LWA_ALPHA, LoadCursorW,
-        LoadImageW, MA_NOACTIVATE, NONCLIENTMETRICSW, RegisterClassExW, SPI_GETCLIENTAREAANIMATION,
-        SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-        SWP_SHOWWINDOW, SetClassLongPtrW, SetLayeredWindowAttributes, SetTimer, SetWindowPos,
-        SetWindowTextW, ShowWindow, SystemParametersInfoW, WM_ERASEBKGND, WM_LBUTTONDOWN,
-        WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
+        IDC_ARROW, IDC_HAND, IMAGE_ICON, IsWindowVisible, KillTimer, LR_DEFAULTCOLOR, LWA_ALPHA,
+        LoadCursorW, LoadImageW, MA_NOACTIVATE, NONCLIENTMETRICSW, RegisterClassExW,
+        SPI_GETCLIENTAREAANIMATION, SPI_GETNONCLIENTMETRICS, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetClassLongPtrW, SetCursor,
+        SetLayeredWindowAttributes, SetTimer, SetWindowPos, SetWindowTextW, ShowWindow,
+        SystemParametersInfoW, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+        WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED,
         WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     use super::banner_layout::{
-        BADGE_GAP, BADGE_HEIGHT, BADGE_WIDTH, BANNER_WIDTH, ICON_SIZE, LINE_GAP, MIN_NOTICE_HEIGHT,
-        PAD_X, PAD_Y, TEXT_X,
+        BADGE_GAP, BADGE_HEIGHT, BADGE_MAX_WIDTH, BADGE_MIN_WIDTH, BADGE_PAD_X, BANNER_WIDTH,
+        ICON_SIZE, LINE_GAP, MIN_NOTICE_HEIGHT, PAD_X, PAD_Y, PAUSE_ICON_GAP, PAUSE_ICON_H,
+        PAUSE_ICON_W, TEXT_X,
     };
     use super::{
         BANNER_SLIDE_IN_SECS, BANNER_SLIDE_OUT_SECS, BannerActions, BannerCommand, BannerPalette,
-        PreBreakCountdown, ProgressTimeline, banner_starts_fresh, border_progress_polyline,
-        buttons_armed, compute_windows_banner_origin, cozy_ease_in_t, cozy_ease_out_t,
-        hover_freeze_ended, hover_wants_hold, pointer_moved_since_show, push_banner_command,
-        resolve_dark_mode, rgb_to_bgr, select_banner_display,
+        ButtonVisualState, PreBreakCountdown, ProgressTimeline, banner_starts_fresh,
+        border_progress_polyline, buttons_armed, compute_windows_banner_origin,
+        concentric_corner_radius, cozy_ease_in_t, cozy_ease_out_t, hover_freeze_ended,
+        hover_wants_hold, pointer_moved_since_show, push_banner_command, resolve_dark_mode,
+        rgb_to_bgr, select_banner_display,
     };
     use crate::console::encode_wide_nul as wide_z;
 
@@ -2587,10 +3004,12 @@ mod windows_impl {
     const BUTTON_HEIGHT: i32 = 32;
     const BUTTON_RADIUS: i32 = 8;
     const BUTTON_GAP: i32 = 8;
-    const MENU_GAP: i32 = 8;
+    const MENU_GAP: i32 = 12;
     const ROW_GAP: i32 = 12;
     const RING_WIDTH: i32 = 3;
     const DWM_CORNER_RADIUS: i32 = 8;
+    const DWMWA_COLOR_NONE: COLORREF = 0xFFFF_FFFE;
+    const HTCLIENT_CODE: isize = 1;
     const SLIDE_OFFSET: i32 = 24;
     const PROGRESS_TIMER_ID: usize = 1;
     const PROGRESS_FRAME_MS: u32 = 16;
@@ -2603,10 +3022,9 @@ mod windows_impl {
         border: COLORREF,
         title: COLORREF,
         body: COLORREF,
+        divider: COLORREF,
         fill: COLORREF,
-        urgent_bg: COLORREF,
         urgent_border: COLORREF,
-        urgent_text: COLORREF,
     }
 
     impl WinPalette {
@@ -2616,10 +3034,9 @@ mod windows_impl {
                 border: rgb_to_bgr(palette.border),
                 title: rgb_to_bgr(palette.title),
                 body: rgb_to_bgr(palette.body),
+                divider: rgb_to_bgr(palette.divider),
                 fill: rgb_to_bgr(palette.fill),
-                urgent_bg: rgb_to_bgr(palette.urgent_bg),
                 urgent_border: rgb_to_bgr(palette.urgent_border),
-                urgent_text: rgb_to_bgr(palette.urgent_text),
             }
         }
     }
@@ -2634,6 +3051,7 @@ mod windows_impl {
         rect: RECT,
         label: Vec<u16>,
         primary: bool,
+        active: bool,
         hit: Hit,
     }
 
@@ -2805,6 +3223,10 @@ mod windows_impl {
         actions: Option<BannerActions>,
         menu_open: bool,
         buttons: Vec<ButtonSlot>,
+        hovered_button: Option<usize>,
+        pressed_button: Option<usize>,
+        divider_rect: Option<RECT>,
+        badge_width: i32,
         timeline: Option<ProgressTimeline>,
         last_reduce_motion: bool,
         last_held: bool,
@@ -2910,6 +3332,10 @@ mod windows_impl {
                 actions: None,
                 menu_open: false,
                 buttons: Vec::new(),
+                hovered_button: None,
+                pressed_button: None,
+                divider_rect: None,
+                badge_width: 0,
                 timeline: None,
                 last_reduce_motion: false,
                 last_held: false,
@@ -2989,18 +3415,18 @@ mod windows_impl {
             self.icon = ptr::null_mut();
         }
 
-        fn apply_theme(&mut self, dark: bool) {
-            self.dark = Some(dark);
-            let enabled = i32::from(dark);
-            let border = WinPalette::from_cozy(BannerPalette::for_dark(dark)).border;
-            // SAFETY: both values outlive the calls and match their DWM attribute types.
+        fn sync_dwm_border(&self) {
+            if !self.dwm_rounded {
+                return;
+            }
+            let border = if self.countdown.is_some() {
+                DWMWA_COLOR_NONE
+            } else {
+                let dark = self.dark.unwrap_or(false);
+                WinPalette::from_cozy(BannerPalette::for_dark(dark)).border
+            };
+            // SAFETY: `border` outlives the call and matches `DWMWA_BORDER_COLOR` (`COLORREF`).
             unsafe {
-                DwmSetWindowAttribute(
-                    self.hwnd,
-                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-                    (&raw const enabled).cast::<c_void>(),
-                    size_u32::<i32>(),
-                );
                 DwmSetWindowAttribute(
                     self.hwnd,
                     DWMWA_BORDER_COLOR as u32,
@@ -3008,6 +3434,21 @@ mod windows_impl {
                     size_u32::<COLORREF>(),
                 );
             }
+        }
+
+        fn apply_theme(&mut self, dark: bool) {
+            self.dark = Some(dark);
+            let enabled = i32::from(dark);
+            // SAFETY: `enabled` outlives the call and matches `DWMWA_USE_IMMERSIVE_DARK_MODE`.
+            unsafe {
+                DwmSetWindowAttribute(
+                    self.hwnd,
+                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+                    (&raw const enabled).cast::<c_void>(),
+                    size_u32::<i32>(),
+                );
+            }
+            self.sync_dwm_border();
         }
 
         fn apply_dpi(&mut self, dpi: i32) {
@@ -3047,6 +3488,21 @@ mod windows_impl {
             rect.bottom
         }
 
+        fn measure_single_line(hdc: HDC, font: HFONT, text: &[u16]) -> i32 {
+            let mut rect = RECT::default();
+            // SAFETY: `hdc` is a live DC and `font` a live font owned by this banner.
+            let previous = unsafe { SelectObject(hdc, font) };
+            draw_text(
+                hdc,
+                text,
+                &mut rect,
+                DT_SINGLELINE | DT_CALCRECT | DT_NOPREFIX,
+            );
+            // SAFETY: restores the object that `SelectObject` returned.
+            unsafe { SelectObject(hdc, previous) };
+            (rect.right - rect.left).max(0)
+        }
+
         fn line_height(hdc: HDC, font: HFONT) -> i32 {
             // SAFETY: all-zero bytes are a valid `TEXTMETRICW` value.
             let mut metrics: TEXTMETRICW = unsafe { zeroed() };
@@ -3059,16 +3515,42 @@ mod windows_impl {
             metrics.tmHeight
         }
 
-        const fn text_width(&self) -> i32 {
-            let logical = if self.countdown.is_some() {
-                BANNER_WIDTH - TEXT_X - PAD_X - BADGE_GAP - BADGE_WIDTH
+        fn text_width(&self) -> i32 {
+            let width = scale(BANNER_WIDTH, self.dpi);
+            let text_x = scale(TEXT_X, self.dpi);
+            let pad_x = scale(PAD_X, self.dpi);
+            if self.countdown.is_some() {
+                let badge_w = if self.badge_width > 0 {
+                    self.badge_width
+                } else {
+                    scale(BADGE_MIN_WIDTH, self.dpi)
+                };
+                (width - text_x - pad_x - scale(BADGE_GAP, self.dpi) - badge_w).max(0)
             } else {
-                BANNER_WIDTH - TEXT_X - PAD_X
-            };
-            scale(logical, self.dpi)
+                (width - text_x - pad_x).max(0)
+            }
         }
 
-        fn push_button_row(&mut self, y: i32, entries: Vec<(String, bool, Hit)>) {
+        fn button_index_at(&self, x: i32, y: i32) -> Option<usize> {
+            self.countdown?;
+            self.buttons
+                .iter()
+                .position(|btn| rect_contains_point(btn.rect, x, y))
+        }
+
+        fn button_visual_state(&self, idx: usize, active: bool) -> ButtonVisualState {
+            if self.pressed_button == Some(idx) && self.hovered_button == Some(idx) {
+                ButtonVisualState::Pressed
+            } else if self.hovered_button == Some(idx) {
+                ButtonVisualState::Hovered
+            } else if active {
+                ButtonVisualState::Active
+            } else {
+                ButtonVisualState::Normal
+            }
+        }
+
+        fn push_button_row(&mut self, y: i32, entries: Vec<(String, bool, bool, Hit)>) {
             let count = i32::try_from(entries.len()).unwrap_or(0);
             if count <= 0 {
                 return;
@@ -3080,7 +3562,7 @@ mod windows_impl {
             let inner_w = width - pad_x * 2;
             let btn_w = (inner_w - gap * (count - 1)) / count;
             let last_idx = entries.len() - 1;
-            for (idx, (text, primary, hit)) in entries.into_iter().enumerate() {
+            for (idx, (text, primary, active, hit)) in entries.into_iter().enumerate() {
                 let idx_i32 = i32::try_from(idx).unwrap_or(0);
                 let left = pad_x + (btn_w + gap) * idx_i32;
                 let right = if idx == last_idx {
@@ -3097,6 +3579,7 @@ mod windows_impl {
                     },
                     label: text.encode_utf16().collect(),
                     primary,
+                    active,
                     hit,
                 });
             }
@@ -3105,8 +3588,22 @@ mod windows_impl {
         fn layout(&mut self) {
             let dpi = self.dpi;
             let has_countdown = self.countdown.is_some();
+            let held = self.actions.as_ref().is_some_and(|a| a.held);
             // SAFETY: `self.hwnd` is the live banner window.
             let hdc = unsafe { GetDC(self.hwnd) };
+            let badge_w = if has_countdown {
+                let text_w = Self::measure_single_line(hdc, self.badge_font, &self.badge_text);
+                let icon_w = if held {
+                    scale(PAUSE_ICON_W + PAUSE_ICON_GAP, dpi)
+                } else {
+                    0
+                };
+                (text_w + icon_w + scale(BADGE_PAD_X * 2, dpi))
+                    .clamp(scale(BADGE_MIN_WIDTH, dpi), scale(BADGE_MAX_WIDTH, dpi))
+            } else {
+                0
+            };
+            self.badge_width = badge_w;
             let title_h = self.measure(hdc, self.title_font, &self.summary, DT_SINGLELINE);
             let body_full_h = self.measure(hdc, self.body_font, &self.body, DT_WORDBREAK);
             let body_line_h = Self::line_height(hdc, self.body_font);
@@ -3118,7 +3615,6 @@ mod windows_impl {
             let pad_y = scale(PAD_Y, dpi);
             let gap = scale(LINE_GAP, dpi);
             let icon = scale(ICON_SIZE, dpi);
-            let badge_w = scale(BADGE_WIDTH, dpi);
             let badge_h = scale(BADGE_HEIGHT, dpi);
             let btn_h = scale(BUTTON_HEIGHT, dpi);
             let row_gap = scale(ROW_GAP, dpi);
@@ -3129,6 +3625,7 @@ mod windows_impl {
                 .max(if has_countdown { badge_h } else { 0 });
 
             self.buttons.clear();
+            self.divider_rect = None;
             let active_actions = if has_countdown {
                 self.actions.as_ref().filter(|a| a.controls.any()).cloned()
             } else {
@@ -3141,11 +3638,17 @@ mod windows_impl {
                 let btn_top = row_top + row_h + row_gap;
                 let mut row = Vec::new();
                 if let Some(text) = &actions.labels.postpone {
-                    row.push((text.clone(), true, Hit::Command(BannerCommand::Postpone)));
+                    row.push((
+                        text.clone(),
+                        true,
+                        false,
+                        Hit::Command(BannerCommand::Postpone),
+                    ));
                 }
                 if actions.controls.can_skip {
                     row.push((
                         actions.labels.skip.to_owned(),
+                        false,
                         false,
                         Hit::Command(BannerCommand::Skip),
                     ));
@@ -3159,12 +3662,21 @@ mod windows_impl {
                     row.push((
                         format!("{} {arrow}", actions.labels.pause),
                         false,
+                        self.menu_open,
                         Hit::TogglePauseMenu,
                     ));
                 }
                 self.push_button_row(btn_top, row);
                 let mut bottom = btn_top + btn_h;
                 if self.menu_open && actions.controls.can_pause {
+                    let div_h = scale(1, dpi).max(1);
+                    let div_y = bottom + (menu_gap - div_h) / 2;
+                    self.divider_rect = Some(RECT {
+                        left: pad_x,
+                        top: div_y,
+                        right: width - pad_x,
+                        bottom: div_y + div_h,
+                    });
                     let menu_top = bottom + menu_gap;
                     let menu_entries = [
                         (actions.labels.pause_30m, Some(30)),
@@ -3175,6 +3687,7 @@ mod windows_impl {
                     .map(|(text, minutes)| {
                         (
                             text.to_owned(),
+                            false,
                             false,
                             Hit::Command(BannerCommand::Pause { minutes }),
                         )
@@ -3216,12 +3729,12 @@ mod windows_impl {
             };
 
             if has_countdown {
-                let badge_left = width - pad_x - badge_w;
+                let badge_left = width - pad_x - self.badge_width;
                 let badge_top = row_top + (row_h - badge_h) / 2;
                 self.badge_rect = RECT {
                     left: badge_left,
                     top: badge_top,
-                    right: badge_left + badge_w,
+                    right: badge_left + self.badge_width,
                     bottom: badge_top + badge_h,
                 };
             } else {
@@ -3397,16 +3910,16 @@ mod windows_impl {
                 self.parked_cursor = Some((cursor.x, cursor.y));
                 self.ring_frozen = false;
                 self.freeze_remaining_secs = None;
+                self.hovered_button = None;
+                self.pressed_button = None;
                 self.last_ring_step = -1;
             }
-            self.badge_text = countdown.map_or_else(Vec::new, |cd| {
-                let text = if held {
-                    format!("\u{23F8} {}", cd.badge_text())
-                } else {
-                    cd.badge_text()
-                };
-                text.encode_utf16().collect()
-            });
+            let next_badge_text: Vec<u16> = countdown
+                .map_or_else(String::new, PreBreakCountdown::badge_text)
+                .encode_utf16()
+                .collect();
+            let badge_text_changed = self.badge_text != next_badge_text;
+            self.badge_text = next_badge_text;
             if !was_visible || summary_changed || body_changed || mode_changed {
                 let a11y_title = wide_z(accessible_label);
                 // SAFETY: `self.hwnd` is live and `a11y_title` is NUL-terminated UTF-16.
@@ -3416,15 +3929,25 @@ mod windows_impl {
                 self.apply_dpi(dpi);
             }
             let dark = resolve_dark_mode(theme_mode, apps_use_dark_theme());
-            if self.dark != Some(dark) {
+            let theme_changed = self.dark != Some(dark);
+            if theme_changed {
                 self.apply_theme(dark);
+            } else if mode_changed {
+                self.sync_dwm_border();
             }
-            if !was_visible || body_changed || mode_changed || dpi_changed || actions_changed {
+            let was_held = self.last_held;
+            if !was_visible
+                || body_changed
+                || mode_changed
+                || dpi_changed
+                || actions_changed
+                || badge_text_changed
+                || was_held != held
+            {
                 self.layout();
             }
 
             let now = Instant::now();
-            let was_held = self.last_held;
             self.last_held = held;
             if let Some(cd) = countdown {
                 if hover_freeze_ended(
@@ -3612,6 +4135,9 @@ mod windows_impl {
                         self.slide = SlideState::Idle;
                         self.menu_open = false;
                         self.buttons.clear();
+                        self.hovered_button = None;
+                        self.pressed_button = None;
+                        self.divider_rect = None;
                         self.timeline = None;
                         self.shown_at = None;
                         self.ring_frozen = false;
@@ -3670,39 +4196,55 @@ mod windows_impl {
             cd: PreBreakCountdown,
         ) {
             let colors = WinPalette::from_cozy(cozy);
-            let ring_w = scale(RING_WIDTH, self.dpi).max(2);
-            let inset = ring_w / 2;
-            let base_w = (scale(3, self.dpi) / 2).max(1);
-            let corner_radius = if self.dwm_rounded {
-                scale(DWM_CORNER_RADIUS, self.dpi)
+            let outer_r = if self.dwm_rounded {
+                f64::from(scale(DWM_CORNER_RADIUS, self.dpi))
             } else {
-                0
+                0.0
             };
-            let left = client.left + inset;
-            let top = client.top + inset;
-            let right = (client.right - inset).max(left + 1);
-            let bottom = (client.bottom - inset).max(top + 1);
+            let base_w = scale(1, self.dpi).max(1);
+            let base_inset = base_w / 2;
+            let base_r = concentric_corner_radius(outer_r, f64::from(base_inset)).round() as i32;
+            let base_left = client.left + base_inset;
+            let base_top = client.top + base_inset;
+            let base_right = (client.right - base_inset).max(base_left + 1);
+            let base_bottom = (client.bottom - base_inset).max(base_top + 1);
 
             // SAFETY: `hdc` is a live GDI device context and every created GDI object is restored and freed.
             unsafe {
                 let border_pen = CreatePen(PS_SOLID, base_w, colors.border);
                 let prev_pen = SelectObject(hdc, border_pen);
                 let prev_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-                if corner_radius > 0 {
-                    let ellipse = corner_radius * 2;
-                    RoundRect(hdc, left, top, right, bottom, ellipse, ellipse);
+                if base_r > 0 {
+                    let ellipse = base_r * 2;
+                    RoundRect(
+                        hdc,
+                        base_left,
+                        base_top,
+                        base_right,
+                        base_bottom,
+                        ellipse,
+                        ellipse,
+                    );
                 } else {
-                    Rectangle(hdc, left, top, right, bottom);
+                    Rectangle(hdc, base_left, base_top, base_right, base_bottom);
                 }
                 SelectObject(hdc, prev_brush);
                 SelectObject(hdc, prev_pen);
                 DeleteObject(border_pen);
             }
 
+            let ring_w = scale(RING_WIDTH, self.dpi).max(2);
+            let ring_inset = ring_w / 2;
+            let ring_r = concentric_corner_radius(outer_r, f64::from(ring_inset));
+            let left = client.left + ring_inset;
+            let top = client.top + ring_inset;
+            let right = (client.right - ring_inset).max(left + 1);
+            let bottom = (client.bottom - ring_inset).max(top + 1);
+
             let ratio = self.current_ring_ratio(Instant::now());
             let span_w = f64::from((right - left - 1).max(1));
             let span_h = f64::from((bottom - top - 1).max(1));
-            let pts = border_progress_polyline(span_w, span_h, f64::from(corner_radius), ratio);
+            let pts = border_progress_polyline(span_w, span_h, ring_r, ratio);
             if pts.len() < 2 {
                 return;
             }
@@ -3808,23 +4350,72 @@ mod windows_impl {
 
                     SelectObject(hdc, self.badge_font);
                     SetTextColor(hdc, badge_fg);
-                    draw_text(
-                        hdc,
-                        &self.badge_text,
-                        &mut badge_rect,
-                        DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
-                    );
+                    if self.last_held {
+                        let text_w =
+                            Self::measure_single_line(hdc, self.badge_font, &self.badge_text);
+                        let icon_w = scale(PAUSE_ICON_W, self.dpi).max(6);
+                        let icon_h = scale(PAUSE_ICON_H, self.dpi).max(8);
+                        let icon_gap = scale(PAUSE_ICON_GAP, self.dpi).max(3);
+                        let total_w = icon_w + icon_gap + text_w;
+                        let start_x = badge_rect.left
+                            + ((badge_rect.right - badge_rect.left) - total_w).max(0) / 2;
+                        let bar_w = (icon_w / 3).max(2);
+                        let bar_top = badge_rect.top + (pill_h - icon_h) / 2;
+                        let icon_brush = CreateSolidBrush(badge_fg);
+                        let bar1 = RECT {
+                            left: start_x,
+                            top: bar_top,
+                            right: start_x + bar_w,
+                            bottom: bar_top + icon_h,
+                        };
+                        let bar2 = RECT {
+                            left: start_x + icon_w - bar_w,
+                            top: bar_top,
+                            right: start_x + icon_w,
+                            bottom: bar_top + icon_h,
+                        };
+                        FillRect(hdc, &bar1, icon_brush);
+                        FillRect(hdc, &bar2, icon_brush);
+                        DeleteObject(icon_brush);
+
+                        let mut text_rect = RECT {
+                            left: start_x + icon_w + icon_gap,
+                            top: badge_rect.top,
+                            right: badge_rect.right,
+                            bottom: badge_rect.bottom,
+                        };
+                        draw_text(
+                            hdc,
+                            &self.badge_text,
+                            &mut text_rect,
+                            DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                        );
+                    } else {
+                        draw_text(
+                            hdc,
+                            &self.badge_text,
+                            &mut badge_rect,
+                            DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX,
+                        );
+                    }
+
+                    if let Some(div_rect) = self.divider_rect {
+                        let div_brush = CreateSolidBrush(colors.divider);
+                        FillRect(hdc, &div_rect, div_brush);
+                        DeleteObject(div_brush);
+                    }
 
                     if !self.buttons.is_empty() {
                         let btn_radius = scale(BUTTON_RADIUS, self.dpi) * 2;
                         let pad_h = scale(4, self.dpi);
                         SelectObject(hdc, self.button_font);
-                        for button in &self.buttons {
-                            let (bg, border, fg) = if button.primary {
-                                (colors.urgent_bg, colors.urgent_border, colors.urgent_text)
-                            } else {
-                                (colors.surface, colors.border, colors.title)
-                            };
+                        for (idx, button) in self.buttons.iter().enumerate() {
+                            let state = self.button_visual_state(idx, button.active);
+                            let (bg_hex, border_hex, fg_hex) =
+                                cozy.button_colors(button.primary, state);
+                            let bg = rgb_to_bgr(bg_hex);
+                            let border = border_hex.map_or(bg, rgb_to_bgr);
+                            let fg = rgb_to_bgr(fg_hex);
                             fill_round_rect(hdc, button.rect, btn_radius, bg, border, border_w);
                             let mut text_rect = RECT {
                                 left: button.rect.left + pad_h,
@@ -3873,6 +4464,8 @@ mod windows_impl {
         match msg {
             WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
             WM_MOUSEMOVE => {
+                let x = i32::from((lparam & 0xFFFF) as i16);
+                let y = i32::from(((lparam >> 16) & 0xFFFF) as i16);
                 BANNER.with(|slot| {
                     if let Ok(mut guard) = slot.try_borrow_mut()
                         && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
@@ -3899,6 +4492,12 @@ mod windows_impl {
                         }
                         banner.pointer_seen = true;
                         banner.sync_hover_hold(true);
+                        let hovered = banner.button_index_at(x, y);
+                        if banner.hovered_button != hovered {
+                            banner.hovered_button = hovered;
+                            // SAFETY: `hwnd` is the live banner window.
+                            unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                        }
                     }
                 });
                 0
@@ -3910,9 +4509,36 @@ mod windows_impl {
                     {
                         banner.tracking_leave = false;
                         banner.sync_hover_hold(false);
+                        if banner.hovered_button.take().is_some()
+                            || banner.pressed_button.take().is_some()
+                        {
+                            // SAFETY: `hwnd` is the live banner window.
+                            unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                        }
                     }
                 });
                 0
+            }
+            WM_SETCURSOR => {
+                if (lparam & 0xFFFF) == HTCLIENT_CODE {
+                    let over_button = BANNER.with(|slot| {
+                        slot.try_borrow().ok().is_some_and(|guard| {
+                            guard.as_ref().is_some_and(|b| {
+                                b.hwnd == hwnd
+                                    && b.countdown.is_some()
+                                    && (b.hovered_button.is_some() || b.pressed_button.is_some())
+                            })
+                        })
+                    });
+                    let cursor_id = if over_button { IDC_HAND } else { IDC_ARROW };
+                    // SAFETY: `cursor_id` is a predefined system cursor resource.
+                    unsafe {
+                        SetCursor(LoadCursorW(ptr::null_mut(), cursor_id));
+                    }
+                    return 1;
+                }
+                // SAFETY: forwards the original message arguments.
+                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
             WM_LBUTTONDOWN => {
                 let x = i32::from((lparam & 0xFFFF) as i16);
@@ -3931,22 +4557,12 @@ mod windows_impl {
                             hide_notice = true;
                             return;
                         }
-                        if !banner.is_armed() {
-                            return;
-                        }
-                        let hit = banner
-                            .buttons
-                            .iter()
-                            .find(|btn| rect_contains_point(btn.rect, x, y))
-                            .map(|btn| btn.hit);
-                        match hit {
-                            Some(Hit::Command(cmd)) => push_banner_command(cmd),
-                            Some(Hit::TogglePauseMenu) => {
-                                banner.menu_open = !banner.menu_open;
-                                banner.relayout_and_resize();
-                                banner.sync_hover_hold(true);
-                            }
-                            None => {}
+                        let hit_idx = banner.button_index_at(x, y);
+                        if banner.hovered_button != hit_idx || banner.pressed_button != hit_idx {
+                            banner.hovered_button = hit_idx;
+                            banner.pressed_button = hit_idx;
+                            // SAFETY: `hwnd` is the live banner window.
+                            unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
                         }
                     }
                 });
@@ -3958,6 +4574,41 @@ mod windows_impl {
                         ShowWindow(hwnd, SW_HIDE);
                     }
                 }
+                0
+            }
+            WM_LBUTTONUP => {
+                let x = i32::from((lparam & 0xFFFF) as i16);
+                let y = i32::from(((lparam >> 16) & 0xFFFF) as i16);
+                BANNER.with(|slot| {
+                    if let Ok(mut guard) = slot.try_borrow_mut()
+                        && let Some(banner) = guard.as_mut().filter(|b| b.hwnd == hwnd)
+                    {
+                        if banner.countdown.is_none() {
+                            return;
+                        }
+                        let was_pressed = banner.pressed_button.take();
+                        let hit_idx = banner.button_index_at(x, y);
+                        banner.hovered_button = hit_idx;
+                        if !matches!(banner.slide, SlideState::Exiting { .. })
+                            && banner.is_armed()
+                            && let Some(idx) = was_pressed
+                            && hit_idx == Some(idx)
+                            && let Some(btn) = banner.buttons.get(idx)
+                        {
+                            match btn.hit {
+                                Hit::Command(cmd) => push_banner_command(cmd),
+                                Hit::TogglePauseMenu => {
+                                    banner.menu_open = !banner.menu_open;
+                                    banner.relayout_and_resize();
+                                    banner.hovered_button = banner.button_index_at(x, y);
+                                    banner.sync_hover_hold(true);
+                                }
+                            }
+                        }
+                        // SAFETY: `hwnd` is the live banner window.
+                        unsafe { InvalidateRect(hwnd, ptr::null(), 0) };
+                    }
+                });
                 0
             }
             WM_TIMER if wparam == PROGRESS_TIMER_ID => {
@@ -4034,7 +4685,15 @@ mod windows_impl {
                     GetCursorPos(&mut cursor) != 0 && GetWindowRect(banner.hwnd, &mut rect) != 0
                 };
                 if ok {
-                    banner.sync_hover_hold(rect_contains_point(rect, cursor.x, cursor.y));
+                    let inside = rect_contains_point(rect, cursor.x, cursor.y);
+                    banner.sync_hover_hold(inside);
+                    if !inside
+                        && (banner.hovered_button.take().is_some()
+                            || banner.pressed_button.take().is_some())
+                    {
+                        // SAFETY: `banner.hwnd` is the live banner window.
+                        unsafe { InvalidateRect(banner.hwnd, ptr::null(), 0) };
+                    }
                 }
             }
         });
@@ -4359,28 +5018,77 @@ mod tests {
         let light = BannerPalette::for_dark(false);
         assert_eq!(light, COZY_LIGHT_PALETTE);
         assert_eq!(light.surface, 0xFBF1E1);
+        assert_eq!(light.muted, 0xF3DFC8);
         assert_eq!(light.border, 0xDFCBB5);
         assert_eq!(light.title, 0x261101);
         assert_eq!(light.body, 0x5B4C3B);
         assert_eq!(light.badge_colors(false), (0xFAE1B5, 0xE5C27D, 0x5E3904));
         assert_eq!(light.badge_colors(true), (0xEF8F63, 0xA84A24, 0x261101));
+        assert_eq!(light.primary_hover, 0xF39C73);
+        assert_eq!(light.primary_pressed, 0xE27F52);
+        assert_eq!(light.secondary_hover, 0xE6D2BC);
+        assert_eq!(light.secondary_pressed, 0xDCBE9E);
+        assert_eq!(light.divider, 0xE8D6C2);
         assert_eq!(light.track, 0xE6D2BC);
         assert_eq!(light.fill, 0xEF8F63);
+        assert_eq!(
+            light.button_colors(true, ButtonVisualState::Normal),
+            (0xEF8F63, None, 0x261101)
+        );
+        assert_eq!(
+            light.button_colors(true, ButtonVisualState::Hovered),
+            (0xF39C73, None, 0x261101)
+        );
+        assert_eq!(
+            light.button_colors(true, ButtonVisualState::Pressed),
+            (0xE27F52, None, 0x261101)
+        );
+        assert_eq!(
+            light.button_colors(false, ButtonVisualState::Normal),
+            (0xF3DFC8, Some(0xDFCBB5), 0x261101)
+        );
+        assert_eq!(
+            light.button_colors(false, ButtonVisualState::Hovered),
+            (0xE6D2BC, Some(0xDFCBB5), 0x261101)
+        );
+        assert_eq!(
+            light.button_colors(false, ButtonVisualState::Pressed),
+            (0xDCBE9E, Some(0xDFCBB5), 0x261101)
+        );
+        assert_eq!(
+            light.button_colors(false, ButtonVisualState::Active),
+            (0xE6D2BC, Some(0xDFCBB5), 0x261101)
+        );
 
         let dark = BannerPalette::for_dark(true);
         assert_eq!(dark, COZY_DARK_PALETTE);
         assert_eq!(dark.surface, 0x231D16);
+        assert_eq!(dark.muted, 0x30261D);
         assert_eq!(dark.border, 0x52493F);
         assert_eq!(dark.title, 0xFFFEF7);
         assert_eq!(dark.body, 0xC2B7B1);
         assert_eq!(dark.badge_colors(false), (0x443A26, 0xC99A44, 0xFCE09B));
         assert_eq!(dark.badge_colors(true), (0xEE8F64, 0xF2A57E, 0x18140E));
+        assert_eq!(dark.primary_hover, 0xF39D75);
+        assert_eq!(dark.primary_pressed, 0xDF7E53);
+        assert_eq!(dark.secondary_hover, 0x3B3127);
+        assert_eq!(dark.secondary_pressed, 0x453A2F);
+        assert_eq!(dark.divider, 0x3A322A);
         assert_eq!(dark.track, 0x30271E);
         assert_eq!(dark.fill, 0xEE8F64);
+        assert_eq!(
+            dark.button_colors(true, ButtonVisualState::Hovered),
+            (0xF39D75, None, 0x18140E)
+        );
+        assert_eq!(
+            dark.button_colors(false, ButtonVisualState::Pressed),
+            (0x453A2F, Some(0x52493F), 0xFFFEF7)
+        );
 
         for p in [light, dark] {
             for color in [
                 p.surface,
+                p.muted,
                 p.border,
                 p.title,
                 p.body,
@@ -4390,6 +5098,11 @@ mod tests {
                 p.urgent_bg,
                 p.urgent_border,
                 p.urgent_text,
+                p.primary_hover,
+                p.primary_pressed,
+                p.secondary_hover,
+                p.secondary_pressed,
+                p.divider,
                 p.track,
                 p.fill,
             ] {
@@ -4740,6 +5453,15 @@ mod tests {
     fn macos_slide_from_top_offset_matches_layer_coordinate_orientation() {
         assert!((macos_slide_from_top_offset(24.0, false) - 24.0).abs() < f64::EPSILON);
         assert!((macos_slide_from_top_offset(24.0, true) + 24.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn concentric_corner_radius_subtracts_inset_and_clamps_at_zero() {
+        assert!((concentric_corner_radius(16.0, 0.5) - 15.5).abs() < f64::EPSILON);
+        assert!((concentric_corner_radius(16.0, 1.5) - 14.5).abs() < f64::EPSILON);
+        assert!((concentric_corner_radius(8.0, 1.0) - 7.0).abs() < f64::EPSILON);
+        assert_eq!(concentric_corner_radius(1.0, 1.5), 0.0);
+        assert_eq!(concentric_corner_radius(0.0, 0.5), 0.0);
     }
 
     #[test]

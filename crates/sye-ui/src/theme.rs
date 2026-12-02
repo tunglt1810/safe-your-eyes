@@ -54,7 +54,8 @@ pub(crate) mod colors {
     pub(crate) const BACKGROUND_BODY: AdaptiveColor = tone(rgb(0xFAEBDA), rgb(0x18140E));
     pub(crate) const BACKGROUND_SURFACE: AdaptiveColor =
         tone(rgb(cozy::LIGHT_SURFACE), rgb(cozy::DARK_SURFACE));
-    pub(crate) const BACKGROUND_MUTED: AdaptiveColor = tone(rgb(0xF3DFC8), rgb(0x30261D));
+    pub(crate) const BACKGROUND_MUTED: AdaptiveColor =
+        tone(rgb(cozy::LIGHT_MUTED), rgb(cozy::DARK_MUTED));
     pub(crate) const TRACK: AdaptiveColor = tone(rgb(cozy::LIGHT_TRACK), rgb(cozy::DARK_TRACK));
 
     pub(crate) const SIDEBAR_BG: AdaptiveColor = tone(rgb(0xC3CBB9), rgb(0x29332A));

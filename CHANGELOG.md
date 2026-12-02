@@ -2,6 +2,16 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
+## [0.7.1] - 2026-12-02
+
+### Added
+
+- Add a Microsoft Store download link to the README and the website.
+
+### Fixed
+
+- macOS pre-break banner: animate the slide-in correctly and anchor the banner to the right display.
+
 ## [0.7.0] - 2026-12-01
 
 ### Added

@@ -2,6 +2,16 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
+## [0.8.0] - 2026-12-02
+
+### Added
+
+- Do Not Disturb: add zero-permission smart meeting and call detection (`do_not_disturb.while_in_meeting`, enabled by default) across macOS, Windows, and Linux, with an independent Settings toggle and priority ahead of `take_break_windows` unless the meeting app itself is allowed.
+
+### Changed
+
+- Pre-break banner & UI: polish pre-break banner visuals and clockwise border progress ring, and upgrade Native Shell (`nsh`) to `0.8.0`.
+
 ## [0.7.1] - 2026-12-02
 
 ### Added

@@ -118,7 +118,7 @@ fn has_linux_game_environ(raw: &[u8]) -> bool {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn read_proc_identity(proc_dir: &Path) -> (Option<String>, Option<String>) {
+pub(crate) fn read_proc_identity(proc_dir: &Path) -> (Option<String>, Option<String>) {
     let exe_path = fs::read_link(proc_dir.join("exe"))
         .ok()
         .map(|p| p.to_string_lossy().into_owned())
@@ -174,7 +174,7 @@ fn has_linux_background_game_in(proc_root: &Path, self_pid: u32) -> bool {
 }
 
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux", test))]
-fn extract_executable_file_name(path: &str) -> Option<String> {
+pub(crate) fn extract_executable_file_name(path: &str) -> Option<String> {
     let trimmed = path.trim();
     let trimmed = trimmed.strip_suffix(" (deleted)").unwrap_or(trimmed).trim();
     if trimmed.is_empty() {
@@ -248,6 +248,7 @@ mod linux_impl {
     use x11rb::rust_connection::RustConnection;
 
     use super::{has_linux_background_game_in, is_battery_discharging_in, parse_wm_class};
+    use crate::meeting::{MeetingSnapshot, X11WindowInfo, query_meeting_snapshot_linux};
 
     #[derive(Default)]
     struct X11ActiveWindow {
@@ -256,10 +257,18 @@ mod linux_impl {
         pid: Option<u32>,
     }
 
+    struct RawX11Window {
+        pid: Option<u32>,
+        wm_class: Option<String>,
+        title: String,
+    }
+
     pub(super) struct X11DndState {
         conn: RustConnection,
         root: Window,
         atom_active_window: Atom,
+        atom_client_list: Atom,
+        atom_net_wm_name: Atom,
         atom_wm_state: Atom,
         atom_wm_state_fullscreen: Atom,
         atom_wm_pid: Atom,
@@ -270,11 +279,15 @@ mod linux_impl {
             let (conn, screen_num) = RustConnection::connect(None).ok()?;
             let root = conn.setup().roots.get(screen_num)?.root;
             let active_cookie = conn.intern_atom(false, b"_NET_ACTIVE_WINDOW").ok()?;
+            let client_list_cookie = conn.intern_atom(false, b"_NET_CLIENT_LIST").ok()?;
+            let net_wm_name_cookie = conn.intern_atom(false, b"_NET_WM_NAME").ok()?;
             let wm_state_cookie = conn.intern_atom(false, b"_NET_WM_STATE").ok()?;
             let fullscreen_cookie = conn.intern_atom(false, b"_NET_WM_STATE_FULLSCREEN").ok()?;
             let wm_pid_cookie = conn.intern_atom(false, b"_NET_WM_PID").ok()?;
 
             let atom_active_window = active_cookie.reply().ok()?.atom;
+            let atom_client_list = client_list_cookie.reply().ok()?.atom;
+            let atom_net_wm_name = net_wm_name_cookie.reply().ok()?.atom;
             let atom_wm_state = wm_state_cookie.reply().ok()?.atom;
             let atom_wm_state_fullscreen = fullscreen_cookie.reply().ok()?.atom;
             let atom_wm_pid = wm_pid_cookie.reply().ok()?.atom;
@@ -283,13 +296,15 @@ mod linux_impl {
                 conn,
                 root,
                 atom_active_window,
+                atom_client_list,
+                atom_net_wm_name,
                 atom_wm_state,
                 atom_wm_state_fullscreen,
                 atom_wm_pid,
             })
         }
 
-        fn query_active_window(&self) -> Option<X11ActiveWindow> {
+        fn query_active_window(&self) -> Option<(Window, X11ActiveWindow)> {
             let active_reply = self
                 .conn
                 .get_property(
@@ -306,7 +321,7 @@ mod linux_impl {
 
             let active_win = active_reply.value32()?.next()?;
             if active_win == 0 {
-                return Some(X11ActiveWindow::default());
+                return Some((0, X11ActiveWindow::default()));
             }
 
             let state_cookie = self
@@ -354,11 +369,89 @@ mod linux_impl {
                 .and_then(|reply| reply.value32().and_then(|mut values| values.next()))
                 .filter(|&pid| pid > 0);
 
-            Some(X11ActiveWindow {
-                is_fullscreen,
-                window_class,
-                pid,
-            })
+            Some((
+                active_win,
+                X11ActiveWindow {
+                    is_fullscreen,
+                    window_class,
+                    pid,
+                },
+            ))
+        }
+
+        fn read_window_title_prop(&self, win: Window, prop: Atom) -> Option<String> {
+            let reply = self
+                .conn
+                .get_property(false, win, prop, AtomEnum::ANY, 0, 1024)
+                .ok()?
+                .reply()
+                .ok()?;
+            if reply.value.is_empty() {
+                return None;
+            }
+            let text = String::from_utf8_lossy(&reply.value)
+                .trim_end_matches('\0')
+                .trim()
+                .to_owned();
+            if text.is_empty() { None } else { Some(text) }
+        }
+
+        fn query_client_windows(&self, active_win: Window) -> Vec<RawX11Window> {
+            let mut windows: Vec<Window> = self
+                .conn
+                .get_property(
+                    false,
+                    self.root,
+                    self.atom_client_list,
+                    AtomEnum::WINDOW,
+                    0,
+                    4096,
+                )
+                .ok()
+                .and_then(|cookie| cookie.reply().ok())
+                .and_then(|reply| {
+                    reply
+                        .value32()
+                        .map(|vals| vals.filter(|&w| w != 0).collect())
+                })
+                .unwrap_or_default();
+
+            if windows.is_empty() && active_win != 0 {
+                windows.push(active_win);
+            }
+
+            let mut out = Vec::with_capacity(windows.len());
+            for win in windows {
+                let pid_cookie = self
+                    .conn
+                    .get_property(false, win, self.atom_wm_pid, AtomEnum::CARDINAL, 0, 1)
+                    .ok();
+                let class_cookie = self
+                    .conn
+                    .get_property(false, win, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 1024)
+                    .ok();
+                let title = self
+                    .read_window_title_prop(win, self.atom_net_wm_name)
+                    .or_else(|| self.read_window_title_prop(win, Atom::from(AtomEnum::WM_NAME)))
+                    .unwrap_or_default();
+
+                let pid = pid_cookie
+                    .and_then(|cookie| cookie.reply().ok())
+                    .and_then(|reply| reply.value32().and_then(|mut values| values.next()))
+                    .filter(|&pid| pid > 0);
+                let wm_class = class_cookie
+                    .and_then(|cookie| cookie.reply().ok())
+                    .and_then(|reply| parse_wm_class(&reply.value));
+
+                if pid.is_some() || !title.is_empty() {
+                    out.push(RawX11Window {
+                        pid,
+                        wm_class,
+                        title,
+                    });
+                }
+            }
+            out
         }
     }
 
@@ -366,7 +459,7 @@ mod linux_impl {
         cache: &Mutex<Option<X11DndState>>,
         options: DndQueryOptions,
     ) -> DndContext {
-        let active = query_x11_window_state(cache);
+        let (active, raw_windows) = query_x11_window_state(cache, options.check_meeting);
         let (active_process_name, active_executable_path, proc_game_env) =
             active.pid.map_or((None, None, false), query_proc_info);
         let on_battery = if options.check_battery {
@@ -391,6 +484,33 @@ mod linux_impl {
         } else {
             false
         };
+        let meeting = if options.check_meeting {
+            let self_pid = std::process::id();
+            let x11_windows: Vec<X11WindowInfo> = raw_windows
+                .into_iter()
+                .filter(|raw| raw.pid != Some(self_pid))
+                .map(|raw| {
+                    let process_name = raw
+                        .pid
+                        .and_then(|pid| {
+                            if Some(pid) == active.pid {
+                                active_process_name.clone()
+                            } else {
+                                super::read_proc_identity(&Path::new("/proc").join(pid.to_string()))
+                                    .0
+                            }
+                        })
+                        .or(raw.wm_class);
+                    X11WindowInfo {
+                        process_name,
+                        title: raw.title,
+                    }
+                })
+                .collect();
+            query_meeting_snapshot_linux(&x11_windows)
+        } else {
+            MeetingSnapshot::default()
+        };
 
         DndContext {
             is_fullscreen: active.is_fullscreen,
@@ -400,14 +520,32 @@ mod linux_impl {
             on_battery,
             system_inhibited,
             game_detected,
+            meeting_detected: meeting.detected,
+            meeting_app_names: meeting.app_names,
         }
     }
 
-    fn query_x11_window_state(cache: &Mutex<Option<X11DndState>>) -> X11ActiveWindow {
+    fn query_x11_with_state(
+        state: &X11DndState,
+        collect_windows: bool,
+    ) -> Option<(X11ActiveWindow, Vec<RawX11Window>)> {
+        let (active_win, active) = state.query_active_window()?;
+        let windows = if collect_windows {
+            state.query_client_windows(active_win)
+        } else {
+            Vec::new()
+        };
+        Some((active, windows))
+    }
+
+    fn query_x11_window_state(
+        cache: &Mutex<Option<X11DndState>>,
+        collect_windows: bool,
+    ) -> (X11ActiveWindow, Vec<RawX11Window>) {
         let mut guard = cache.lock().unwrap_or_else(PoisonError::into_inner);
 
         if let Some(existing) = guard.as_ref()
-            && let Some(result) = existing.query_active_window()
+            && let Some(result) = query_x11_with_state(existing, collect_windows)
         {
             return result;
         }
@@ -415,7 +553,7 @@ mod linux_impl {
         *guard = X11DndState::connect();
         guard
             .as_ref()
-            .and_then(X11DndState::query_active_window)
+            .and_then(|state| query_x11_with_state(state, collect_windows))
             .unwrap_or_default()
     }
 
@@ -634,6 +772,11 @@ end tell
         } else {
             false
         };
+        let meeting = if options.check_meeting {
+            crate::meeting::query_meeting_snapshot()
+        } else {
+            crate::meeting::MeetingSnapshot::default()
+        };
 
         DndContext {
             is_fullscreen: display_captured || ax_fullscreen,
@@ -643,8 +786,15 @@ end tell
             on_battery,
             system_inhibited: false,
             game_detected,
+            meeting_detected: meeting.detected,
+            meeting_app_names: meeting.app_names,
         }
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn windows_process_executable_for_pid(pid: u32) -> (Option<String>, Option<String>) {
+    windows_impl::query_process_executable_for_pid(pid)
 }
 
 #[cfg(target_os = "windows")]
@@ -718,6 +868,11 @@ mod windows_impl {
         } else {
             false
         };
+        let meeting = if options.check_meeting {
+            crate::meeting::query_meeting_snapshot()
+        } else {
+            crate::meeting::MeetingSnapshot::default()
+        };
         DndContext {
             is_fullscreen: fg.is_fullscreen || quns_fullscreen,
             active_window_class: fg.window_class,
@@ -726,6 +881,8 @@ mod windows_impl {
             on_battery,
             system_inhibited: quns_inhibited,
             game_detected,
+            meeting_detected: meeting.detected,
+            meeting_app_names: meeting.app_names,
         }
     }
 
@@ -782,7 +939,7 @@ mod windows_impl {
         pid
     }
 
-    fn query_process_executable_for_pid(pid: u32) -> (Option<String>, Option<String>) {
+    pub(crate) fn query_process_executable_for_pid(pid: u32) -> (Option<String>, Option<String>) {
         if pid == 0 {
             return (None, None);
         }

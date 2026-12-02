@@ -1088,6 +1088,17 @@ fn policies_section(
                 .child(stagger_item(
                     12,
                     animate,
+                    cozy_switch(
+                        move || ui_text(active_locale.get()).pause_while_in_meeting,
+                        move || vm.with(|m| m.config.do_not_disturb.while_in_meeting),
+                        autosave_handler(vm, outcome_sink, |m, v| {
+                            m.config.do_not_disturb.while_in_meeting = v;
+                        }),
+                    ),
+                ))
+                .child(stagger_item(
+                    13,
+                    animate,
                     cozy_switch_with_disabled(
                         move || ui_text(active_locale.get()).pause_while_on_battery,
                         move || {
@@ -1103,26 +1114,16 @@ fn policies_section(
                     ),
                 )),
         )
-        .child(stagger_item(13, animate, section_divider()))
+        .child(stagger_item(14, animate, section_divider()))
         .child(
             view()
                 .gap_3()
                 .child(stagger_item(
-                    14,
+                    15,
                     animate,
                     section_header(
                         move || ui_text(active_locale.get()).window_rules_title,
                         move || ui_text(active_locale.get()).window_rules_caption,
-                    ),
-                ))
-                .child(stagger_item(
-                    15,
-                    animate,
-                    window_rule_list(
-                        vm,
-                        active_locale,
-                        Arc::clone(outcome_sink),
-                        WindowList::Skip,
                     ),
                 ))
                 .child(stagger_item(
@@ -1132,16 +1133,26 @@ fn policies_section(
                         vm,
                         active_locale,
                         Arc::clone(outcome_sink),
+                        WindowList::Skip,
+                    ),
+                ))
+                .child(stagger_item(
+                    17,
+                    animate,
+                    window_rule_list(
+                        vm,
+                        active_locale,
+                        Arc::clone(outcome_sink),
                         WindowList::Take,
                     ),
                 )),
         )
-        .child(stagger_item(17, animate, section_divider()))
+        .child(stagger_item(18, animate, section_divider()))
         .child(
             view()
                 .gap_3()
                 .child(stagger_item(
-                    18,
+                    19,
                     animate,
                     section_header(
                         move || ui_text(active_locale.get()).policies_chime_title,
@@ -1149,7 +1160,7 @@ fn policies_section(
                     ),
                 ))
                 .child(stagger_item(
-                    19,
+                    20,
                     animate,
                     cozy_switch(
                         move || ui_text(active_locale.get()).pre_break_chime,
@@ -1160,7 +1171,7 @@ fn policies_section(
                     ),
                 ))
                 .child(stagger_item(
-                    20,
+                    21,
                     animate,
                     cozy_switch(
                         move || ui_text(active_locale.get()).post_break_chime,
@@ -1171,7 +1182,7 @@ fn policies_section(
                     ),
                 ))
                 .child(stagger_item(
-                    21,
+                    22,
                     animate,
                     number_field_row(
                         move || ui_text(active_locale.get()).chime_volume,
@@ -2989,6 +3000,7 @@ mod tests {
         vm.config.smart_pause.postpone_if_active = true;
         vm.config.do_not_disturb.enabled = false;
         vm.config.do_not_disturb.while_gaming = false;
+        vm.config.do_not_disturb.while_in_meeting = false;
         vm.config.do_not_disturb.while_on_battery = true;
         vm.add_skip_window("vlc")?;
         vm.add_take_window("firefox")?;
@@ -3810,6 +3822,69 @@ mod tests {
         app.press("Reset to defaults")?;
         let restored = Config::load_from_path(&path)?;
         assert!(restored.do_not_disturb.while_gaming);
+        drop(app);
+        Ok(())
+    }
+
+    #[test]
+    fn nsh_headless_meeting_toggle_autosaves_and_resets_to_default()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        let dir = RepoTempDir::new("headless-meeting-toggle")?;
+        let path = dir.file("meeting-toggle.toml");
+
+        static MEETING_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+        #[component]
+        fn TestMeetingToggleSettings() -> impl IntoElement {
+            let path = MEETING_PATH
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .unwrap_or_default();
+            let vm = SettingsViewModel::load(path);
+            let sink = Arc::new(Mutex::new(None));
+            build_settings_view_with_hooks(
+                vm,
+                sink,
+                false,
+                None,
+                ThemeTransitionHooks::default(),
+                SettingsUpdateConfig::default(),
+                SettingsStatusConfig::default(),
+            )
+        }
+
+        if let Ok(mut guard) = MEETING_PATH.lock() {
+            *guard = Some(path.clone());
+        }
+
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(920.0), Points(680.0)),
+            ..EngineConfig::new(Root::of::<TestMeetingToggleSettings>())
+        })
+        .map_err(|e| e.to_string())?;
+        app.wait_for("Policies")?;
+        app.press("Policies")?;
+        app.wait_for("Pause during meetings & calls (auto-detect)")?;
+
+        app.press("Pause during meetings & calls (auto-detect)")?;
+        let disabled = Config::load_from_path(&path)?;
+        assert!(!disabled.do_not_disturb.while_in_meeting);
+
+        app.press("Pause during meetings & calls (auto-detect)")?;
+        let re_enabled = Config::load_from_path(&path)?;
+        assert!(re_enabled.do_not_disturb.while_in_meeting);
+
+        app.press("Pause during meetings & calls (auto-detect)")?;
+        let disabled_again = Config::load_from_path(&path)?;
+        assert!(!disabled_again.do_not_disturb.while_in_meeting);
+
+        app.press("Reset to defaults")?;
+        let restored = Config::load_from_path(&path)?;
+        assert!(restored.do_not_disturb.while_in_meeting);
         drop(app);
         Ok(())
     }
@@ -5426,7 +5501,7 @@ mod tests {
                 .while_on_battery
         );
 
-        // Turning off Do Not Disturb disables battery pause and Skip-break Remove, while keeping Take-break active while gaming is on.
+        // Turning off Do Not Disturb disables battery pause and Skip-break Remove, while keeping Take-break active while gaming or meeting detection is on.
         app.press("Do Not Disturb in fullscreen")?;
         assert!(!Config::load_from_path(&path)?.do_not_disturb.enabled);
         assert!(app.press("Pause while on battery").is_err());
@@ -5436,9 +5511,15 @@ mod tests {
                 .while_on_battery
         );
 
-        // Turning off Pause while gaming too makes needs_query() false and disables Take-break Remove.
+        // Turning off Pause while gaming and Pause during meetings & calls makes needs_query() false and disables Take-break Remove.
         app.press("Pause while gaming (auto-detect)")?;
         assert!(!Config::load_from_path(&path)?.do_not_disturb.while_gaming);
+        app.press("Pause during meetings & calls (auto-detect)")?;
+        assert!(
+            !Config::load_from_path(&path)?
+                .do_not_disturb
+                .while_in_meeting
+        );
         assert!(app.press("Remove").is_err());
         assert_eq!(
             Config::load_from_path(&path)?

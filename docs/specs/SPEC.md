@@ -62,7 +62,7 @@ Each concept uses one name across this specification and the source code.
 | Skip | `Skip` | Action that ends the current break early, advances `BreakQueue`, and omits the post-break chime. |
 | Shortcut lock | `shortcut_disable_secs` | Initial seconds of a break that block `Skip` and `Postpone`. |
 | Smart Pause | `SmartPausePolicy` | Policy that enters `Resting` on idle, credits short idle time back, or resets the cycle. |
-| Do Not Disturb | `DoNotDisturbPolicy` | Policy that blocks breaks on battery, fullscreen windows, or excluded window titles. |
+| Do Not Disturb | `DoNotDisturbPolicy` | Policy that blocks breaks on battery, during meetings or games, in fullscreen windows, or on excluded window titles. |
 | Skip limit | `SkipLimitPolicy` | Policy that counts consecutive skips or postpones and locks both actions at `max_skips`. |
 | Theme mode | `ThemeMode` | Persisted Settings window theme: `System`, `Light`, or `Dark`. |
 | Language mode | `LanguageMode` | Persisted interface language preference: `System`, `En`, or `Vi`. |
@@ -147,18 +147,19 @@ Every event handler runs synchronously and returns a list of `SchedulerAction` v
 
 `Scheduler` evaluates `DoNotDisturbPolicy` before entering `PreBreak` and again before entering `Break`.
 When `DoNotDisturbPolicy` blocks a break, `Scheduler` skips the current break, dismisses any active pre-break notification, advances `BreakQueue`, and starts the next wait cycle.
-`do_not_disturb.while_gaming` defaults to `true` and remains active even when `do_not_disturb.enabled` is `false`.
+`do_not_disturb.while_gaming` and `do_not_disturb.while_in_meeting` both default to `true` and remain active even when `do_not_disturb.enabled` is `false`.
 
 `DoNotDisturbPolicy` evaluates rules in fixed priority order:
 
-1. If both `enabled` and `while_gaming` are `false`, return `Allow`.
+1. If `enabled`, `while_gaming`, and `while_in_meeting` are all `false`, return `Allow`.
 2. If `enabled` is `true`, `while_on_battery` is `true`, and the battery is discharging, block with `OnBattery`.
 3. If `enabled` is `true` and the active window class or process name matches `skip_break_windows` (case-insensitive), block with `SkipWindow`.
-4. If the active window class or process name matches `take_break_windows` (case-insensitive), return `Allow` even in fullscreen or gaming mode.
-5. If `enabled` is `true` and the active window is fullscreen, block with `Fullscreen`.
-6. If `while_gaming` is `true` and gaming detection matches (`is_gaming_context`), block with `Gaming`.
-7. If `enabled` is `true` and the operating system reports Do Not Disturb (`system_inhibited`), block with `SystemInhibited`.
-8. Otherwise, return `Allow`.
+4. If `while_in_meeting` is `true` and meeting detection matches (`is_meeting_context`), block with `Meeting` unless every identified meeting app (mapping active call helpers such as `cpthost` to their parent app) matches `take_break_windows` (case-insensitive).
+5. If the active window class or process name (or active call helper parent app) matches `take_break_windows` (case-insensitive), return `Allow` even in fullscreen or gaming mode.
+6. If `enabled` is `true` and the active window is fullscreen, block with `Fullscreen`.
+7. If `while_gaming` is `true` and gaming detection matches (`is_gaming_context`), block with `Gaming`.
+8. If `enabled` is `true` and the operating system reports Do Not Disturb (`system_inhibited`), block with `SystemInhibited`.
+9. Otherwise, return `Allow`.
 
 Gaming detection (`is_gaming_context`) combines zero-permission operating system signals with foreground and background process checks while excluding game launchers and game editors:
 
@@ -166,6 +167,13 @@ Gaming detection (`is_gaming_context`) combines zero-permission operating system
 - On macOS, `SystemDndProvider` reads `NSWorkspace.sharedWorkspace.frontmostApplication` and `runningApplications` metadata (`localizedName`, `executableURL`, and `Info.plist` `LSApplicationCategoryType` for game categories) and checks `CGDisplayIsCaptured(CGMainDisplayID())` without Accessibility or Automation permissions. System Events AppleScript runs only when fullscreen DND (`do_not_disturb.enabled`) is enabled.
 - On Linux, `SystemDndProvider` checks Feral GameMode (`com.feralinteractive.GameMode.ClientCount > 0` over session D-Bus for both X11 and Wayland), reads `_NET_WM_PID` `/proc/<pid>/{exe,comm,environ}`, and scans user processes in `/proc` for Steam, Proton, Lutris, Heroic, or known game executables.
 - `sye-core` (`is_gaming_candidate`) matches common game library executable paths, game engine window classes (`steam_app_*`, `UnrealWindow`, `UnityWndClass`, `RiotWindowClass`, `Valve001`, `CryENGINE`, `gamescope`, `retroarch`, `lwjgl`), and known standalone game executable names.
+
+Meeting and call detection (`is_meeting_context`) combines zero-permission operating system signals with active call helper process checks and excludes recording tools, speech services, DSP effects, and virtual devices:
+
+- On Windows, `SystemDndProvider` reads `CapabilityAccessManager\ConsentStore` (`microphone` and `webcam` for UWP and `NonPackaged` entries started during the current boot session), queries WASAPI `IAudioSessionManager2` (`eCapture` active sessions plus `eRender` `eCommunications` sessions when a distinct communication endpoint is active or a known communication app owns the session), and scans visible windows with `EnumWindows` for active call helpers or meeting titles.
+- On macOS, `SystemDndProvider` queries `CoreAudio` (`kAudioHardwarePropertyProcessObjectList` on macOS 14.2+ for per-process microphone input, falling back to `kAudioHardwarePropertyDevices` physical input devices on older macOS), queries `CoreMediaIO` (`kCMIOHardwarePropertyDevices`) for active non-virtual cameras, and checks `NSWorkspace.sharedWorkspace.runningApplications` for active call helper processes without Microphone, Camera, Accessibility, or Screen Recording permissions.
+- On Linux, `SystemDndProvider` queries `pactl list source-outputs` (ignoring monitor meters and DSP filter streams, falling back to `/proc/asound/card*/pcm*c/sub*/status` when `pactl` is unavailable) and `pactl list sink-inputs` (`phone` or `communication` media roles), scans `/proc/<pid>/fd` for user processes holding `/dev/video*`, and inspects X11 window titles and `_NET_WM_PID` processes without `unsafe` code.
+- `sye-core` (`is_meeting_context`, `is_excluded_meeting_process`, `is_excluded_virtual_device`, `call_helper_owner_app`, `is_active_call_helper_process`, and `is_meeting_window_title`) filters non-call audio tools and virtual devices, maps active call helpers such as `cpthost` to `zoom`, and matches active meeting titles in supported browsers and communication apps while ignoring idle chat views, landing pages, documentation, and pricing pages.
 
 ### 7.3 `LimitConsecutiveSkipping`
 

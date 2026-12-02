@@ -38,6 +38,8 @@ macOS:
 brew install --cask tunglt1810/tap/safe-your-eyes
 ```
 
+Windows: get it from the [Microsoft Store](https://apps.microsoft.com/detail/9npr40h4bnlj).
+
 Windows, macOS and Linux (x86_64 and ARM64): download a binary from [Releases](https://github.com/tunglt1810/safe-your-eyes/releases). You don't need `sudo`.
 
 ## Usage

@@ -1402,6 +1402,7 @@ mod macos_impl {
         menu_open: bool,
         layout_dirty: bool,
         closing: bool,
+        slide_headroom: bool,
         timeline: Option<ProgressTimeline>,
     }
 
@@ -1610,8 +1611,29 @@ mod macos_impl {
                 menu_open: false,
                 layout_dirty: false,
                 closing: false,
+                slide_headroom: true,
                 timeline: None,
             }
+        }
+
+        const fn panel_pad_top(&self) -> f64 {
+            if self.slide_headroom {
+                PANEL_PAD_TOP
+            } else {
+                SHADOW_PAD_TOP
+            }
+        }
+
+        // The slide headroom sits over the menu bar, so the panel keeps it only while a slide
+        // runs. The panel origin is its bottom edge, so the card does not move on screen.
+        fn set_slide_headroom(&mut self, on: bool) {
+            if self.slide_headroom == on {
+                return;
+            }
+            self.slide_headroom = on;
+            let mut frame = self.panel.frame();
+            frame.size.height = self.card_size.height + self.panel_pad_top() + SHADOW_PAD_BOTTOM;
+            self.panel.setFrame_display(frame, self.panel.isVisible());
         }
 
         fn apply_card_theme(&self, dark: bool, palette: BannerPalette) {
@@ -1799,7 +1821,13 @@ mod macos_impl {
                 return;
             };
             let timing = cozy_ease_out();
+            let generation = CLOSE_GENERATION.with(Cell::get);
+            let completion = RcBlock::new(move || end_slide_headroom_deferred(generation));
             CATransaction::begin();
+            // SAFETY: `CATransaction` copies the completion block before `commit` returns.
+            unsafe {
+                CATransaction::setCompletionBlock(Some(&completion));
+            }
             quiet_ca(|| layer.setOpacity(1.0));
             Self::add_number_animation(
                 &layer,
@@ -1836,6 +1864,7 @@ mod macos_impl {
             };
             self.closing = true;
             self.panel.setIgnoresMouseEvents(true);
+            self.set_slide_headroom(true);
             let (x1, y1, x2, y2) = COZY_EASE_IN;
             let timing = CAMediaTimingFunction::functionWithControlPoints(x1, y1, x2, y2);
             let completion = RcBlock::new(move || clear_banner_deferred(generation));
@@ -2111,6 +2140,9 @@ mod macos_impl {
             let mode_changed = self.last_has_countdown != has_countdown;
             let actions_changed = self.last_actions.as_ref() != actions;
             let was_visible = self.panel.isVisible() && !was_closing;
+            if !was_visible {
+                self.slide_headroom = true;
+            }
             if !was_visible || !actions.is_some_and(|a| a.controls.can_pause) {
                 self.menu_open = false;
                 MENU_OPEN.with(|c| c.set(false));
@@ -2211,7 +2243,7 @@ mod macos_impl {
                 self.card_size = card_size;
                 let panel_size = NSSize::new(
                     BANNER_WIDTH + SHADOW_PAD_X * 2.0,
-                    banner_h + PANEL_PAD_TOP + SHADOW_PAD_BOTTOM,
+                    banner_h + self.panel_pad_top() + SHADOW_PAD_BOTTOM,
                 );
 
                 self.root_view
@@ -2285,11 +2317,12 @@ mod macos_impl {
             let oy = card_y - SHADOW_PAD_BOTTOM;
             let panel_size = NSSize::new(
                 self.card_size.width + SHADOW_PAD_X * 2.0,
-                self.card_size.height + PANEL_PAD_TOP + SHADOW_PAD_BOTTOM,
+                self.card_size.height + self.panel_pad_top() + SHADOW_PAD_BOTTOM,
             );
             let origin_changed =
                 (prev_frame.origin.x - ox).abs() > 0.5 || (prev_frame.origin.y - oy).abs() > 0.5;
-            if needs_layout || origin_changed {
+            let height_changed = (prev_frame.size.height - panel_size.height).abs() > 0.5;
+            if needs_layout || origin_changed || height_changed {
                 self.panel
                     .setFrame_display(NSRect::new(NSPoint::new(ox, oy), panel_size), was_visible);
             }
@@ -2371,6 +2404,19 @@ mod macos_impl {
         if CLOSE_GENERATION.with(Cell::get) == generation {
             clear_banner();
         }
+    }
+
+    fn end_slide_headroom_deferred(generation: u64) {
+        if CLOSE_GENERATION.with(Cell::get) != generation {
+            return;
+        }
+        BANNER.with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut()
+                && let Some(banner) = guard.as_mut().filter(|b| !b.closing)
+            {
+                banner.set_slide_headroom(false);
+            }
+        });
     }
 
     fn screen_frames(screen: &NSScreen) -> (ScreenRect, ScreenRect) {

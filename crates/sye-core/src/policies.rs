@@ -98,12 +98,15 @@ pub struct DndContext {
     pub on_battery: bool,
     pub system_inhibited: bool,
     pub game_detected: bool,
+    pub meeting_detected: bool,
+    pub meeting_app_names: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DndReason {
     OnBattery,
     SkipWindow,
+    Meeting,
     Fullscreen,
     Gaming,
     SystemInhibited,
@@ -273,7 +276,7 @@ pub fn is_gaming_context(ctx: &DndContext) -> bool {
         )
 }
 
-fn normalize_process_stem(name: &str) -> String {
+pub(crate) fn normalize_process_stem(name: &str) -> String {
     let trimmed = name.trim();
     let lower = trimmed.to_lowercase();
     lower.strip_suffix(".exe").unwrap_or(&lower).to_owned()
@@ -294,6 +297,12 @@ impl DoNotDisturbPolicy {
         if cfg.enabled && matches_context_window(ctx, &cfg.skip_break_windows) {
             return DndDecision::Suppress(DndReason::SkipWindow);
         }
+        if cfg.while_in_meeting
+            && crate::meeting::is_meeting_context(ctx)
+            && !all_meeting_apps_allowed(&ctx.meeting_app_names, &cfg.take_break_windows)
+        {
+            return DndDecision::Suppress(DndReason::Meeting);
+        }
         if matches_context_window(ctx, &cfg.take_break_windows) {
             return DndDecision::Allow;
         }
@@ -308,6 +317,29 @@ impl DoNotDisturbPolicy {
         }
         DndDecision::Allow
     }
+}
+
+fn all_meeting_apps_allowed(app_names: &[String], take_break_windows: &[String]) -> bool {
+    if app_names.is_empty() || take_break_windows.is_empty() {
+        return false;
+    }
+    let needles: Vec<String> = take_break_windows
+        .iter()
+        .map(|pattern| pattern.trim())
+        .filter(|pattern| !pattern.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    if needles.is_empty() {
+        return false;
+    }
+    app_names.iter().all(|app| {
+        let trimmed = app.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let lower = trimmed.to_lowercase();
+        needles.iter().any(|needle| lower.contains(needle))
+    })
 }
 
 fn matches_context_window(ctx: &DndContext, patterns: &[String]) -> bool {
@@ -576,6 +608,7 @@ mod tests {
             enabled: false,
             while_on_battery: true,
             while_gaming: false,
+            while_in_meeting: false,
             skip_break_windows: vec!["vlc".to_owned()],
             take_break_windows: Vec::new(),
         };
@@ -585,6 +618,7 @@ mod tests {
             on_battery: true,
             system_inhibited: true,
             game_detected: true,
+            meeting_detected: true,
             ..DndContext::default()
         };
         assert_eq!(
@@ -596,6 +630,7 @@ mod tests {
             enabled: true,
             while_on_battery: true,
             while_gaming: true,
+            while_in_meeting: true,
             skip_break_windows: vec!["vlc".to_owned(), String::new(), "   ".to_owned()],
             take_break_windows: vec!["vlc".to_owned(), "code".to_owned()],
         };
@@ -649,6 +684,7 @@ mod tests {
         let gaming_only = DoNotDisturbConfig {
             enabled: false,
             while_gaming: true,
+            while_in_meeting: false,
             while_on_battery: true,
             skip_break_windows: Vec::new(),
             take_break_windows: vec!["allowedgame".to_owned()],
@@ -763,6 +799,7 @@ mod tests {
         let gaming_disabled = DoNotDisturbConfig {
             enabled: false,
             while_gaming: false,
+            while_in_meeting: false,
             ..DoNotDisturbConfig::default()
         };
         assert_eq!(
@@ -833,5 +870,160 @@ mod tests {
             max_skips: 0,
         };
         assert!(SkipLimitPolicy::new(0).controls_disabled(&zero_cfg));
+    }
+
+    #[test]
+    fn meeting_dnd_precedence_and_take_break_exceptions() {
+        let meeting_only = DoNotDisturbConfig {
+            enabled: false,
+            while_in_meeting: true,
+            while_gaming: false,
+            while_on_battery: true,
+            skip_break_windows: Vec::new(),
+            take_break_windows: vec!["code".to_owned()],
+        };
+
+        // Scenario 1: In Zoom meeting while focused on VS Code in take_break_windows -> still Suppress(Meeting).
+        let zoom_while_coding = DndContext {
+            active_window_class: Some("Code".to_owned()),
+            active_process_name: Some("code".to_owned()),
+            meeting_detected: true,
+            meeting_app_names: vec!["zoom.us".to_owned()],
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&meeting_only, &zoom_while_coding),
+            DndDecision::Suppress(DndReason::Meeting)
+        );
+
+        // Scenario 2: Every meeting app is in take_break_windows -> bypasses Step 4 to Step 5+.
+        let allowed_meeting_cfg = DoNotDisturbConfig {
+            enabled: true,
+            while_in_meeting: true,
+            while_gaming: true,
+            while_on_battery: true,
+            skip_break_windows: vec!["vlc".to_owned()],
+            take_break_windows: vec!["zoom".to_owned()],
+        };
+        let zoom_allowed_ctx = DndContext {
+            active_process_name: Some("firefox".to_owned()),
+            meeting_detected: true,
+            meeting_app_names: vec!["Zoom.exe".to_owned()],
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &zoom_allowed_ctx),
+            DndDecision::Allow
+        );
+
+        // When Step 4 allows through, Step 5 only allows if active window matches take_break_windows;
+        // otherwise Step 6 (Fullscreen) still suppresses.
+        let zoom_allowed_fullscreen_firefox = DndContext {
+            is_fullscreen: true,
+            active_process_name: Some("firefox".to_owned()),
+            meeting_detected: true,
+            meeting_app_names: vec!["Zoom.exe".to_owned()],
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &zoom_allowed_fullscreen_firefox),
+            DndDecision::Suppress(DndReason::Fullscreen)
+        );
+
+        let zoom_allowed_fullscreen_zoom = DndContext {
+            is_fullscreen: true,
+            active_process_name: Some("Zoom.exe".to_owned()),
+            meeting_detected: true,
+            meeting_app_names: vec!["Zoom.exe".to_owned()],
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &zoom_allowed_fullscreen_zoom),
+            DndDecision::Allow
+        );
+
+        // Scenario 3: Two meeting apps where only one is in take_break_windows -> Suppress(Meeting).
+        let mixed_apps = DndContext {
+            meeting_detected: true,
+            meeting_app_names: vec!["Zoom.exe".to_owned(), "Slack".to_owned()],
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &mixed_apps),
+            DndDecision::Suppress(DndReason::Meeting)
+        );
+
+        // Scenario 4: Anonymous meeting signal (empty meeting_app_names) -> Suppress(Meeting).
+        let anonymous_meeting = DndContext {
+            active_process_name: Some("Zoom.exe".to_owned()),
+            meeting_detected: true,
+            meeting_app_names: Vec::new(),
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &anonymous_meeting),
+            DndDecision::Suppress(DndReason::Meeting)
+        );
+
+        // Helper process cpthost triggers meeting suppression even without meeting_detected.
+        let helper_meeting = DndContext {
+            active_process_name: Some("CptHost.exe".to_owned()),
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&meeting_only, &helper_meeting),
+            DndDecision::Suppress(DndReason::Meeting)
+        );
+
+        // Precedence: OnBattery (2) > SkipWindow (3) > Meeting (4) > Fullscreen/Gaming/SystemInhibited (6..8).
+        let battery_over_meeting = DndContext {
+            on_battery: true,
+            active_window_class: Some("VLC".to_owned()),
+            meeting_detected: true,
+            is_fullscreen: true,
+            game_detected: true,
+            system_inhibited: true,
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &battery_over_meeting),
+            DndDecision::Suppress(DndReason::OnBattery)
+        );
+
+        let skip_over_meeting = DndContext {
+            active_window_class: Some("VLC".to_owned()),
+            meeting_detected: true,
+            is_fullscreen: true,
+            game_detected: true,
+            system_inhibited: true,
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &skip_over_meeting),
+            DndDecision::Suppress(DndReason::SkipWindow)
+        );
+
+        let meeting_over_lower = DndContext {
+            meeting_detected: true,
+            is_fullscreen: true,
+            game_detected: true,
+            system_inhibited: true,
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &meeting_over_lower),
+            DndDecision::Suppress(DndReason::Meeting)
+        );
+
+        let meeting_disabled = DoNotDisturbConfig {
+            enabled: false,
+            while_in_meeting: false,
+            while_gaming: false,
+            ..DoNotDisturbConfig::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&meeting_disabled, &anonymous_meeting),
+            DndDecision::Allow
+        );
     }
 }

@@ -1714,6 +1714,7 @@ mod tests {
             take_break_windows: Vec::new(),
             while_on_battery: false,
             while_gaming: true,
+            while_in_meeting: true,
         };
         let mut sched = Scheduler::new(cfg, &clock, 1);
         let _ = sched.handle_event(SchedulerEvent::Start);
@@ -1965,6 +1966,82 @@ mod tests {
             !actions
                 .iter()
                 .any(|a| matches!(a, SchedulerAction::NotifyPreBreak { .. }))
+        );
+    }
+
+    #[test]
+    fn tick_with_policies_meeting_suppresses_at_pre_break_and_break_even_when_dnd_disabled() {
+        let clock = FakeClock::default();
+        let mut cfg = test_config();
+        cfg.do_not_disturb.enabled = false;
+        cfg.do_not_disturb.while_gaming = false;
+        cfg.do_not_disturb.while_in_meeting = true;
+        let mut sched = Scheduler::new(cfg.clone(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        let first_break = sched.status_snapshot().next_break_name;
+
+        let meeting_ctx = DndContext {
+            meeting_detected: true,
+            meeting_app_names: vec!["zoom.us".to_owned()],
+            ..DndContext::default()
+        };
+
+        // Suppressed before entering PreBreak.
+        clock.advance_secs(890);
+        let waiting_actions = sched.tick_with_policies(None, Some(&meeting_ctx));
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        assert_ne!(sched.status_snapshot().next_break_name, first_break);
+        assert!(
+            !waiting_actions
+                .iter()
+                .any(|a| matches!(a, SchedulerAction::NotifyPreBreak { .. }))
+        );
+        assert!(
+            !waiting_actions
+                .iter()
+                .any(|a| matches!(a, SchedulerAction::ShowOverlay(_)))
+        );
+
+        // Suppressed at PreBreak -> Break transition, dismissing the pre-break notification.
+        clock.advance_secs(890);
+        let pre_actions = sched.tick_with_policies(None, None);
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+        assert!(
+            pre_actions
+                .iter()
+                .any(|a| matches!(a, SchedulerAction::NotifyPreBreak { .. }))
+        );
+
+        let second_break = sched.status_snapshot().next_break_name;
+        clock.advance_secs(10);
+        let break_actions = sched.tick_with_policies(None, Some(&meeting_ctx));
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        assert_ne!(sched.status_snapshot().next_break_name, second_break);
+        assert!(
+            break_actions
+                .iter()
+                .any(|a| matches!(a, SchedulerAction::DismissNotification))
+        );
+        assert!(
+            !break_actions
+                .iter()
+                .any(|a| matches!(a, SchedulerAction::ShowOverlay(_)))
+        );
+
+        // When while_in_meeting = false, breaks proceed normally even with meeting_detected = true.
+        cfg.do_not_disturb.while_in_meeting = false;
+        let mut disabled_sched = Scheduler::new(cfg, &clock, 1);
+        let _ = disabled_sched.handle_event(SchedulerEvent::Start);
+        clock.advance_secs(890);
+        let _ = disabled_sched.tick_with_policies(None, Some(&meeting_ctx));
+        assert_eq!(disabled_sched.state(), SchedulerState::PreBreak);
+        clock.advance_secs(10);
+        let shown = disabled_sched.tick_with_policies(None, Some(&meeting_ctx));
+        assert_eq!(disabled_sched.state(), SchedulerState::Break);
+        assert!(
+            shown
+                .iter()
+                .any(|a| matches!(a, SchedulerAction::ShowOverlay(_)))
         );
     }
 

@@ -8,6 +8,7 @@ pub mod config;
 pub mod feedback;
 pub mod i18n;
 pub mod ipc;
+pub mod meeting;
 pub mod policies;
 pub mod queue;
 mod rng;
@@ -102,6 +103,10 @@ pub use i18n::{LanguageMode, Locale, localize_exercise_name};
 pub use ipc::{
     IpcCodecError, IpcCommand, IpcErrorCode, IpcResponse, MAX_IPC_LINE_BYTES, decode_command,
     decode_response, encode_line,
+};
+pub use meeting::{
+    is_active_call_helper_process, is_excluded_meeting_process, is_excluded_virtual_device,
+    is_known_communication_app, is_meeting_context, is_meeting_window_title,
 };
 pub use policies::{
     ACTIVE_POSTPONE_SECS, DndContext, DndDecision, DndReason, DoNotDisturbPolicy, SkipLimitPolicy,

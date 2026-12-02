@@ -85,6 +85,7 @@ pub struct DoNotDisturbConfig {
     pub take_break_windows: Vec<String>,
     pub while_on_battery: bool,
     pub while_gaming: bool,
+    pub while_in_meeting: bool,
 }
 
 impl Default for DoNotDisturbConfig {
@@ -95,6 +96,7 @@ impl Default for DoNotDisturbConfig {
             take_break_windows: Vec::new(),
             while_on_battery: false,
             while_gaming: true,
+            while_in_meeting: true,
         }
     }
 }
@@ -102,7 +104,7 @@ impl Default for DoNotDisturbConfig {
 impl DoNotDisturbConfig {
     #[must_use]
     pub const fn needs_query(&self) -> bool {
-        self.enabled || self.while_gaming
+        self.enabled || self.while_gaming || self.while_in_meeting
     }
 }
 
@@ -454,6 +456,7 @@ mod tests {
         assert!(!cfg.persist_state);
         assert!(cfg.autostart);
         assert!(cfg.do_not_disturb.while_gaming);
+        assert!(cfg.do_not_disturb.while_in_meeting);
         assert_eq!(cfg.short_breaks.len(), 13);
         assert_eq!(cfg.long_breaks.len(), 6);
         assert_eq!(cfg.validate(), Ok(()));
@@ -528,6 +531,7 @@ mod tests {
         assert_eq!(parsed.theme, ThemeMode::System);
         assert!(parsed.autostart);
         assert!(parsed.do_not_disturb.while_gaming);
+        assert!(parsed.do_not_disturb.while_in_meeting);
         assert_eq!(parsed.short_break_interval_secs, 600);
         assert_eq!(parsed.long_break_interval_secs, 4500);
         assert_eq!(parsed.short_breaks.len(), 13);
@@ -732,6 +736,43 @@ mod tests {
         assert_eq!(light.theme, ThemeMode::Light);
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn while_in_meeting_defaults_round_trip_and_needs_query()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let defaults = Config::default();
+        assert!(defaults.do_not_disturb.while_in_meeting);
+
+        let missing_key =
+            Config::from_toml_str("[do_not_disturb]\nenabled = false\nwhile_gaming = false\n")?;
+        assert_eq!(missing_key.schema_version, CONFIG_SCHEMA_VERSION);
+        assert!(missing_key.do_not_disturb.while_in_meeting);
+        assert!(missing_key.do_not_disturb.needs_query());
+
+        let mut disabled_meeting = Config::default();
+        disabled_meeting.do_not_disturb.while_in_meeting = false;
+        let toml_text = disabled_meeting.to_toml_string()?;
+        assert!(toml_text.contains("while_in_meeting = false"));
+        let reparsed = Config::from_toml_str(&toml_text)?;
+        assert!(!reparsed.do_not_disturb.while_in_meeting);
+
+        let meeting_only = DoNotDisturbConfig {
+            enabled: false,
+            while_gaming: false,
+            while_in_meeting: true,
+            ..DoNotDisturbConfig::default()
+        };
+        assert!(meeting_only.needs_query());
+
+        let all_off = DoNotDisturbConfig {
+            enabled: false,
+            while_gaming: false,
+            while_in_meeting: false,
+            ..DoNotDisturbConfig::default()
+        };
+        assert!(!all_off.needs_query());
         Ok(())
     }
 }

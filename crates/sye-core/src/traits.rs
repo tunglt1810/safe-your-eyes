@@ -107,6 +107,7 @@ pub(crate) fn duration_to_ms_u64(d: Duration) -> u64 {
 pub struct DndQueryOptions {
     pub check_fullscreen: bool,
     pub check_gaming: bool,
+    pub check_meeting: bool,
     pub check_battery: bool,
 }
 
@@ -115,6 +116,7 @@ impl Default for DndQueryOptions {
         Self {
             check_fullscreen: true,
             check_gaming: true,
+            check_meeting: true,
             check_battery: true,
         }
     }
@@ -128,5 +130,14 @@ mod tests {
     fn clock_trait_is_object_safe_and_mockable() {
         let clock: Box<dyn Clock> = Box::new(FakeClock::default());
         assert_eq!(clock.now_monotonic(), Duration::ZERO);
+    }
+
+    #[test]
+    fn dnd_query_options_default_enables_all_checks_including_meeting() {
+        let opts = DndQueryOptions::default();
+        assert!(opts.check_fullscreen);
+        assert!(opts.check_gaming);
+        assert!(opts.check_meeting);
+        assert!(opts.check_battery);
     }
 }

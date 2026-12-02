@@ -791,14 +791,14 @@ pub(crate) const fn concentric_corner_radius(outer_radius: f64, inset: f64) -> f
 
 /// Odd GDI geometric pen width centered on the outer pixel ring (`0..=span`) so the
 /// visible inner half covers exactly `visible_width` pixels while the outer half
-/// overdraws past the window/DWM corner clip without leaving a background gap.
+/// overdraws past the window/DWM corner clip (for `visible_width >= 2`, i.e. the progress ring).
 #[cfg(any(windows, test))]
 #[must_use]
 pub(crate) const fn windows_outer_stroke_pen_width(visible_width: i32) -> i32 {
     if visible_width <= 1 {
         1
     } else {
-        visible_width * 2 - 1
+        visible_width.saturating_mul(2).saturating_sub(1)
     }
 }
 
@@ -819,22 +819,28 @@ pub(crate) fn border_progress_polyline(
     if remaining <= 0.0 {
         return Vec::new();
     }
-    let r = radius.min(w / 2.0).min(h / 2.0);
+    let r = radius.max(0.0).min(w / 2.0).min(h / 2.0);
     let mut path = vec![(w / 2.0, 0.0), (w - r, 0.0)];
-    let arc = |cx: f64, cy: f64, start: f64, path: &mut Vec<(f64, f64)>| {
-        for i in 1..=ARC_STEPS {
-            #[expect(clippy::cast_precision_loss, reason = "ARC_STEPS is tiny")]
-            let a = start + FRAC_PI_2 * (i as f64) / (ARC_STEPS as f64);
-            path.push((cx + r * a.cos(), cy + r * a.sin()));
-        }
-    };
-    arc(w - r, r, -FRAC_PI_2, &mut path);
-    path.push((w, h - r));
-    arc(w - r, h - r, 0.0, &mut path);
-    path.push((r, h));
-    arc(r, h - r, FRAC_PI_2, &mut path);
-    path.push((0.0, r));
-    arc(r, r, PI, &mut path);
+    if r > 0.0 {
+        let arc = |cx: f64, cy: f64, start: f64, path: &mut Vec<(f64, f64)>| {
+            for i in 1..=ARC_STEPS {
+                #[expect(clippy::cast_precision_loss, reason = "ARC_STEPS is tiny")]
+                let a = start + FRAC_PI_2 * (i as f64) / (ARC_STEPS as f64);
+                path.push((cx + r * a.cos(), cy + r * a.sin()));
+            }
+        };
+        arc(w - r, r, -FRAC_PI_2, &mut path);
+        path.push((w, h - r));
+        arc(w - r, h - r, 0.0, &mut path);
+        path.push((r, h));
+        arc(r, h - r, FRAC_PI_2, &mut path);
+        path.push((0.0, r));
+        arc(r, r, PI, &mut path);
+    } else {
+        path.push((w, h));
+        path.push((0.0, h));
+        path.push((0.0, 0.0));
+    }
     path.push((w / 2.0, 0.0));
 
     let seg_len = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
@@ -1742,6 +1748,9 @@ mod macos_impl {
 
             let card_view = NSView::initWithFrame(NSView::alloc(mtm), initial_card_rect);
             card_view.setWantsLayer(true);
+            // macOS 14+ defaults `clipsToBounds` to `false` and can sync `layer.masksToBounds`
+            // from it during view/appearance updates; enable both so outer stroke halves stay clipped.
+            card_view.setClipsToBounds(true);
             if let Some(layer) = card_view.layer() {
                 layer.setCornerRadius(CORNER_RADIUS);
                 // SAFETY: `kCACornerCurveCircular` is an immutable QuartzCore constant.
@@ -1756,6 +1765,7 @@ mod macos_impl {
             let surface_view =
                 NSView::initWithFrame(NSView::alloc(mtm), surface_frame(initial_card_size));
             surface_view.setWantsLayer(true);
+            surface_view.setClipsToBounds(true);
             if let Some(layer) = surface_view.layer() {
                 layer.setCornerRadius(concentric_corner_radius(CORNER_RADIUS, SURFACE_INSET));
                 // SAFETY: `kCACornerCurveCircular` is an immutable QuartzCore constant.
@@ -1868,12 +1878,16 @@ mod macos_impl {
                 msg_send![BannerStrokeView::alloc(mtm), initWithFrame: initial_card_rect]
             };
             stroke_view.setWantsLayer(true);
+            stroke_view.setClipsToBounds(true);
             if let Some(layer) = stroke_view.layer() {
-                layer.setMasksToBounds(false);
+                layer.setCornerRadius(CORNER_RADIUS);
+                // SAFETY: `kCACornerCurveCircular` is an immutable QuartzCore constant.
+                layer.setCornerCurve(unsafe { kCACornerCurveCircular });
+                layer.setMasksToBounds(true);
             }
             clear_view_background(&stroke_view);
-            // Stack `stroke_view` as the last subview inside `card_view` so `card_view`'s
-            // rounded clip trims the outer half of the double-width strokes flush with the edge.
+            // Stack `stroke_view` as the last subview inside `card_view` so the rounded clip
+            // trims the outer half of the double-width strokes flush with the card edge.
             card_view.addSubview(&stroke_view);
 
             let border_layer = CAShapeLayer::new();
@@ -2097,9 +2111,11 @@ mod macos_impl {
         fn set_ring_static(&self, remaining_ratio: f64) {
             self.ring_layer
                 .removeAnimationForKey(ns_string!("cozyRingDrain"));
+            let clamped = remaining_ratio.clamp(0.0, 1.0);
             quiet_ca(|| {
-                self.ring_layer
-                    .setStrokeStart((1.0 - remaining_ratio).clamp(0.0, 1.0));
+                self.ring_layer.setStrokeStart(1.0 - clamped);
+                // Hide at 0% so `kCALineCapRound` does not leave a 6pt semicircle dot at top-center.
+                self.ring_layer.setHidden(clamped <= 0.0);
             });
         }
 
@@ -2112,7 +2128,10 @@ mod macos_impl {
             let start = shown.map_or_else(|| self.ring_layer.strokeStart(), |l| l.strokeStart());
             self.ring_layer
                 .removeAnimationForKey(ns_string!("cozyRingDrain"));
-            quiet_ca(|| self.ring_layer.setStrokeStart(start));
+            quiet_ca(|| {
+                self.ring_layer.setStrokeStart(start);
+                self.ring_layer.setHidden(start >= 1.0);
+            });
             self.timeline = None;
             self.ring_frozen = true;
         }
@@ -2154,12 +2173,19 @@ mod macos_impl {
         fn start_ring_drain(&self, start_ratio: f64, duration_secs: f64) {
             let key = ns_string!("cozyRingDrain");
             self.ring_layer.removeAnimationForKey(key);
-            // Set the model value to the drained end before adding the explicit animation so the
-            // ring never snaps back when the animation completes.
-            quiet_ca(|| self.ring_layer.setStrokeStart(1.0));
             if start_ratio <= 0.0 || duration_secs <= 0.0 {
+                quiet_ca(|| {
+                    self.ring_layer.setStrokeStart(1.0);
+                    self.ring_layer.setHidden(true);
+                });
                 return;
             }
+            // Set the model value to the drained end before adding the explicit animation so the
+            // ring never snaps back when the animation completes.
+            quiet_ca(|| {
+                self.ring_layer.setHidden(false);
+                self.ring_layer.setStrokeStart(1.0);
+            });
             let animation = CABasicAnimation::animationWithKeyPath(Some(ns_string!("strokeStart")));
             animation.setDuration(duration_secs);
             // SAFETY: `kCAMediaTimingFunctionLinear` is an immutable QuartzCore constant.
@@ -4243,62 +4269,53 @@ mod windows_impl {
             };
             let span_w = f64::from((client.right - client.left - 1).max(1));
             let span_h = f64::from((client.bottom - client.top - 1).max(1));
-
-            let stroke_polyline = |pts: &[(f64, f64)], color: COLORREF, width: i32| {
-                if pts.len() < 2 {
-                    return;
-                }
-                let gdi_pts: Vec<POINT> = pts
-                    .iter()
-                    .map(|&(px, py)| POINT {
-                        x: client.left + px.round() as i32,
-                        y: client.top + py.round() as i32,
-                    })
-                    .collect();
-                let lb = LOGBRUSH {
-                    lbStyle: BS_SOLID,
-                    lbColor: color,
-                    lbHatch: 0,
-                };
-                let pen_style =
-                    (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND).unsigned_abs();
-                // SAFETY: `hdc` is a live GDI device context; `gdi_pts` stays valid across `Polyline`.
-                unsafe {
-                    let pen = ExtCreatePen(pen_style, width.unsigned_abs(), &lb, 0, ptr::null());
-                    if !pen.is_null() {
-                        let prev_pen = SelectObject(hdc, pen);
-                        Polyline(
-                            hdc,
-                            gdi_pts.as_ptr(),
-                            i32::try_from(gdi_pts.len()).unwrap_or(i32::MAX),
-                        );
-                        SelectObject(hdc, prev_pen);
-                        DeleteObject(pen);
-                    }
-                }
-            };
-
-            let base_w = scale(1, self.dpi).max(1);
-            let base_pts = border_progress_polyline(span_w, span_h, outer_r, 1.0);
-            stroke_polyline(
-                &base_pts,
-                colors.border,
-                windows_outer_stroke_pen_width(base_w),
-            );
-
             let ring_w = scale(RING_WIDTH, self.dpi).max(2);
             let ratio = self.current_ring_ratio(Instant::now());
             let ring_pts = border_progress_polyline(span_w, span_h, outer_r, ratio);
+            if ring_pts.len() < 2 {
+                return;
+            }
+            let gdi_pts: Vec<POINT> = ring_pts
+                .into_iter()
+                .map(|(px, py)| POINT {
+                    x: client.left + px.round() as i32,
+                    y: client.top + py.round() as i32,
+                })
+                .collect();
+            let Some(first) = gdi_pts.first() else {
+                return;
+            };
+            // Skip collapsed sub-pixel strokes near 0% so `PS_ENDCAP_ROUND` does not draw a dot.
+            if ratio < 0.5 && !gdi_pts.iter().any(|p| p.x != first.x || p.y != first.y) {
+                return;
+            }
             let ring_color = if cd.is_urgent() {
                 colors.urgent_border
             } else {
                 colors.fill
             };
-            stroke_polyline(
-                &ring_pts,
-                ring_color,
-                windows_outer_stroke_pen_width(ring_w),
-            );
+            let lb = LOGBRUSH {
+                lbStyle: BS_SOLID,
+                lbColor: ring_color,
+                lbHatch: 0,
+            };
+            let pen_style =
+                (PS_GEOMETRIC | PS_SOLID | PS_ENDCAP_ROUND | PS_JOIN_ROUND).unsigned_abs();
+            let pen_w = windows_outer_stroke_pen_width(ring_w).unsigned_abs();
+            // SAFETY: `hdc` is a live GDI device context; `gdi_pts` stays valid across `Polyline`.
+            unsafe {
+                let pen = ExtCreatePen(pen_style, pen_w, &lb, 0, ptr::null());
+                if !pen.is_null() {
+                    let prev_pen = SelectObject(hdc, pen);
+                    Polyline(
+                        hdc,
+                        gdi_pts.as_ptr(),
+                        i32::try_from(gdi_pts.len()).unwrap_or(i32::MAX),
+                    );
+                    SelectObject(hdc, prev_pen);
+                    DeleteObject(pen);
+                }
+            }
         }
 
         fn paint_surface(&self, hdc: HDC, client: RECT) {
@@ -4308,19 +4325,44 @@ mod windows_impl {
             let colors = WinPalette::from_cozy(cozy);
             // SAFETY: `hdc` is a live GDI device context and every handle is owned or restored.
             unsafe {
-                let background = CreateSolidBrush(colors.surface);
-                FillRect(hdc, &client, background);
-                DeleteObject(background);
+                if self.countdown.is_some() {
+                    // Fill the full client area with the base border color and inset the card
+                    // surface by `base_w` so bright light-theme pixels never bleed outside the
+                    // 1dip border at DWM rounded corners on 100%-175% DPI displays.
+                    let border_brush = CreateSolidBrush(colors.border);
+                    FillRect(hdc, &client, border_brush);
+                    DeleteObject(border_brush);
 
-                if self.countdown.is_none() && !self.dwm_rounded {
-                    let border_w = scale(1, self.dpi).max(1);
-                    let border_pen = CreatePen(PS_INSIDEFRAME, border_w, colors.border);
-                    let prev_pen = SelectObject(hdc, border_pen);
-                    let prev_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-                    Rectangle(hdc, client.left, client.top, client.right, client.bottom);
-                    SelectObject(hdc, prev_brush);
-                    SelectObject(hdc, prev_pen);
-                    DeleteObject(border_pen);
+                    let base_w = scale(1, self.dpi).max(1);
+                    let inner = RECT {
+                        left: client.left + base_w,
+                        top: client.top + base_w,
+                        right: (client.right - base_w).max(client.left + base_w),
+                        bottom: (client.bottom - base_w).max(client.top + base_w),
+                    };
+                    if self.dwm_rounded {
+                        let inner_r = (scale(DWM_CORNER_RADIUS, self.dpi) - base_w).max(0);
+                        fill_round_rect(hdc, inner, inner_r * 2, colors.surface, colors.surface, 1);
+                    } else {
+                        let surface_brush = CreateSolidBrush(colors.surface);
+                        FillRect(hdc, &inner, surface_brush);
+                        DeleteObject(surface_brush);
+                    }
+                } else {
+                    let background = CreateSolidBrush(colors.surface);
+                    FillRect(hdc, &client, background);
+                    DeleteObject(background);
+
+                    if !self.dwm_rounded {
+                        let border_w = scale(1, self.dpi).max(1);
+                        let border_pen = CreatePen(PS_INSIDEFRAME, border_w, colors.border);
+                        let prev_pen = SelectObject(hdc, border_pen);
+                        let prev_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+                        Rectangle(hdc, client.left, client.top, client.right, client.bottom);
+                        SelectObject(hdc, prev_brush);
+                        SelectObject(hdc, prev_pen);
+                        DeleteObject(border_pen);
+                    }
                 }
 
                 if !self.icon.is_null() {
@@ -5389,6 +5431,7 @@ mod tests {
 
         let square_full = border_progress_polyline(w, h, 0.0, 1.0);
         assert_eq!(square_full.first(), Some(&(w / 2.0, 0.0)));
+        assert_eq!(square_full.len(), 6);
         assert!((polyline_length(&square_full) - 2.0 * (w + h)).abs() < 1e-6);
 
         let square_quarter = border_progress_polyline(w, h, 0.0, 0.25);

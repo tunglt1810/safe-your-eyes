@@ -773,6 +773,26 @@ pub(crate) fn border_progress_polyline(
 
 #[cfg(any(target_os = "macos", test))]
 #[must_use]
+pub(crate) const fn macos_slide_from_top_offset(offset: f64, superlayer_flipped: bool) -> f64 {
+    if superlayer_flipped { -offset } else { offset }
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+#[must_use]
+pub(crate) fn select_banner_display<T>(
+    was_visible: bool,
+    anchored_display: impl FnOnce() -> Option<T>,
+    cursor_display: impl FnOnce() -> Option<T>,
+) -> Option<T> {
+    if was_visible {
+        anchored_display().or_else(cursor_display)
+    } else {
+        cursor_display().or_else(anchored_display)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[must_use]
 pub(crate) fn compute_macos_banner_origin(
     screen_frame: crate::tray::ScreenRect,
     visible_frame: crate::tray::ScreenRect,
@@ -971,7 +991,8 @@ mod macos_impl {
         NSBackingStoreType, NSColor, NSEvent, NSFont, NSFontWeightBold, NSFontWeightRegular,
         NSFontWeightSemibold, NSImage, NSImageView, NSLineBreakMode, NSPanel, NSResponder,
         NSScreen, NSStatusWindowLevel, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
-        NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+        NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
+        NSWorkspace,
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
@@ -989,7 +1010,8 @@ mod macos_impl {
         BANNER_SLIDE_IN_SECS, BANNER_SLIDE_OUT_SECS, BannerActions, BannerCommand, BannerPalette,
         COZY_EASE_OUT, COZY_FAST_DURATION_SECS, PreBreakCountdown, ProgressTimeline,
         banner_starts_fresh, buttons_armed, compute_macos_banner_origin, hover_freeze_ended,
-        hover_wants_hold, push_banner_command, resolve_dark_mode,
+        hover_wants_hold, macos_slide_from_top_offset, push_banner_command, resolve_dark_mode,
+        select_banner_display,
     };
     use crate::theme_reveal::{quiet_ca, system_prefers_dark};
     use crate::tray::{ScreenRect, ns_rect_to_screen_rect};
@@ -1020,6 +1042,7 @@ mod macos_impl {
     const ROW_GAP: f64 = 12.0;
     const RING_WIDTH: f64 = 3.0;
     const SLIDE_OFFSET: f64 = 24.0;
+    const PANEL_PAD_TOP: f64 = SHADOW_PAD_TOP + SLIDE_OFFSET;
     const COZY_EASE_IN: (f32, f32, f32, f32) = (0.4, 0.0, 1.0, 1.0);
     const FULL_TEXT_WIDTH: f64 = BANNER_WIDTH - TEXT_X - PAD_X;
     const COUNTDOWN_TEXT_WIDTH: f64 = BANNER_WIDTH - TEXT_X - PAD_X - BADGE_GAP - BADGE_WIDTH;
@@ -1270,6 +1293,26 @@ mod macos_impl {
         }
     );
 
+    define_class!(
+        #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "SyePreBreakBannerPanel"]
+        struct BannerPanel;
+
+        impl BannerPanel {
+            // Keep transparent slide-in headroom above `visibleFrame` so AppKit does not clamp
+            // the window downward beneath the menu bar.
+            #[unsafe(method(constrainFrameRect:toScreen:))]
+            fn constrain_frame_rect_to_screen(
+                &self,
+                frame_rect: NSRect,
+                _screen: Option<&NSScreen>,
+            ) -> NSRect {
+                frame_rect
+            }
+        }
+    );
+
     struct BannerButton {
         view: Retained<NSView>,
         label: Retained<NSTextField>,
@@ -1329,7 +1372,7 @@ mod macos_impl {
     }
 
     struct PreBreakBanner {
-        panel: Retained<NSPanel>,
+        panel: Retained<BannerPanel>,
         root_view: Retained<NSView>,
         shadow_view: Retained<NSView>,
         card_view: Retained<NSView>,
@@ -1359,6 +1402,7 @@ mod macos_impl {
         menu_open: bool,
         layout_dirty: bool,
         closing: bool,
+        slide_headroom: bool,
         timeline: Option<ProgressTimeline>,
     }
 
@@ -1368,17 +1412,21 @@ mod macos_impl {
             let initial_card_rect = NSRect::new(NSPoint::new(0.0, 0.0), initial_card_size);
             let initial_panel_size = NSSize::new(
                 BANNER_WIDTH + SHADOW_PAD_X * 2.0,
-                MIN_NOTICE_HEIGHT + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM,
+                MIN_NOTICE_HEIGHT + PANEL_PAD_TOP + SHADOW_PAD_BOTTOM,
             );
             let initial_panel_rect = NSRect::new(NSPoint::new(0.0, 0.0), initial_panel_size);
-            let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-                NSPanel::alloc(mtm),
-                initial_panel_rect,
-                NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-                NSBackingStoreType::Buffered,
-                false,
-            );
-            // SAFETY: `PreBreakBanner` owns `panel` via `Retained<NSPanel>` and hides it with
+            // SAFETY: `BannerPanel` inherits `-[NSPanel initWithContentRect:styleMask:backing:defer:]`
+            // with no custom ivars.
+            let panel: Retained<BannerPanel> = unsafe {
+                msg_send![
+                    BannerPanel::alloc(mtm),
+                    initWithContentRect: initial_panel_rect,
+                    styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                    backing: NSBackingStoreType::Buffered,
+                    defer: false,
+                ]
+            };
+            // SAFETY: `PreBreakBanner` owns `panel` via `Retained<BannerPanel>` and hides it with
             // `orderOut` on drop, so AppKit must not auto-release it on close.
             unsafe {
                 panel.setReleasedWhenClosed(false);
@@ -1563,8 +1611,29 @@ mod macos_impl {
                 menu_open: false,
                 layout_dirty: false,
                 closing: false,
+                slide_headroom: true,
                 timeline: None,
             }
+        }
+
+        const fn panel_pad_top(&self) -> f64 {
+            if self.slide_headroom {
+                PANEL_PAD_TOP
+            } else {
+                SHADOW_PAD_TOP
+            }
+        }
+
+        // The slide headroom sits over the menu bar, so the panel keeps it only while a slide
+        // runs. The panel origin is its bottom edge, so the card does not move on screen.
+        fn set_slide_headroom(&mut self, on: bool) {
+            if self.slide_headroom == on {
+                return;
+            }
+            self.slide_headroom = on;
+            let mut frame = self.panel.frame();
+            frame.size.height = self.card_size.height + self.panel_pad_top() + SHADOW_PAD_BOTTOM;
+            self.panel.setFrame_display(frame, self.panel.isVisible());
         }
 
         fn apply_card_theme(&self, dark: bool, palette: BannerPalette) {
@@ -1748,11 +1817,18 @@ mod macos_impl {
         }
 
         fn play_entrance_animation(&self, reduce_motion: bool) {
-            let Some(layer) = self.root_view.layer() else {
+            let Some(layer) = self.shadow_view.layer() else {
                 return;
             };
-            quiet_ca(|| layer.setOpacity(1.0));
             let timing = cozy_ease_out();
+            let generation = CLOSE_GENERATION.with(Cell::get);
+            let completion = RcBlock::new(move || end_slide_headroom_deferred(generation));
+            CATransaction::begin();
+            // SAFETY: `CATransaction` copies the completion block before `commit` returns.
+            unsafe {
+                CATransaction::setCompletionBlock(Some(&completion));
+            }
+            quiet_ca(|| layer.setOpacity(1.0));
             Self::add_number_animation(
                 &layer,
                 ns_string!("opacity"),
@@ -1763,25 +1839,32 @@ mod macos_impl {
                 &timing,
             );
             if !reduce_motion {
+                let slide_y = macos_slide_from_top_offset(
+                    SLIDE_OFFSET,
+                    layer.superlayer().is_some_and(|s| s.isGeometryFlipped()),
+                );
                 Self::add_number_animation(
                     &layer,
                     ns_string!("transform.translation.y"),
                     ns_string!("cozyBannerSlideIn"),
-                    SLIDE_OFFSET,
+                    slide_y,
                     0.0,
                     BANNER_SLIDE_IN_SECS,
                     &timing,
                 );
             }
+            CATransaction::commit();
+            CATransaction::flush();
         }
 
         fn play_exit_animation(&mut self, generation: u64) {
-            let Some(layer) = self.root_view.layer() else {
+            let Some(layer) = self.shadow_view.layer() else {
                 clear_banner_deferred(generation);
                 return;
             };
             self.closing = true;
             self.panel.setIgnoresMouseEvents(true);
+            self.set_slide_headroom(true);
             let (x1, y1, x2, y2) = COZY_EASE_IN;
             let timing = CAMediaTimingFunction::functionWithControlPoints(x1, y1, x2, y2);
             let completion = RcBlock::new(move || clear_banner_deferred(generation));
@@ -1801,17 +1884,22 @@ mod macos_impl {
                 &timing,
             );
             if !system_reduce_motion() {
+                let slide_y = macos_slide_from_top_offset(
+                    SLIDE_OFFSET,
+                    layer.superlayer().is_some_and(|s| s.isGeometryFlipped()),
+                );
                 Self::add_number_animation(
                     &layer,
                     ns_string!("transform.translation.y"),
                     ns_string!("cozyBannerSlideOut"),
                     0.0,
-                    SLIDE_OFFSET,
+                    slide_y,
                     BANNER_SLIDE_OUT_SECS,
                     &timing,
                 );
             }
             CATransaction::commit();
+            CATransaction::flush();
         }
 
         fn cancel_exit(&mut self) {
@@ -1821,7 +1909,7 @@ mod macos_impl {
             self.closing = false;
             CLOSE_GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
             self.panel.setIgnoresMouseEvents(false);
-            if let Some(layer) = self.root_view.layer() {
+            if let Some(layer) = self.shadow_view.layer() {
                 layer.removeAllAnimations();
                 quiet_ca(|| layer.setOpacity(1.0));
             }
@@ -2044,13 +2132,21 @@ mod macos_impl {
             theme_mode: ThemeMode,
             mtm: MainThreadMarker,
         ) -> Result<(), PlatformError> {
+            let was_closing = self.closing;
             self.cancel_exit();
             let summary_changed = self.last_summary != summary;
             let body_changed = self.last_body != body;
             let has_countdown = countdown.is_some();
             let mode_changed = self.last_has_countdown != has_countdown;
             let actions_changed = self.last_actions.as_ref() != actions;
-            let was_visible = self.panel.isVisible();
+            let was_visible = self.panel.isVisible() && !was_closing;
+            if !was_visible {
+                self.slide_headroom = true;
+            }
+            if !was_visible || !actions.is_some_and(|a| a.controls.can_pause) {
+                self.menu_open = false;
+                MENU_OPEN.with(|c| c.set(false));
+            }
             let dark = resolve_dark_mode(theme_mode, system_prefers_dark().unwrap_or(false));
             let reduce_motion = system_reduce_motion();
             let palette = BannerPalette::for_dark(dark);
@@ -2089,7 +2185,12 @@ mod macos_impl {
             self.last_countdown = countdown;
             self.last_theme_mode = theme_mode;
 
-            let (screen_frame, visible) = active_screen_frames(mtm).ok_or_else(|| {
+            let (screen_frame, visible) = select_banner_display(
+                was_visible,
+                || self.panel.screen().map(|s| screen_frames(&s)),
+                || active_screen_frames(mtm),
+            )
+            .ok_or_else(|| {
                 PlatformError::Unavailable("macOS display screen unavailable".to_owned())
             })?;
             let prev_frame = self.panel.frame();
@@ -2142,7 +2243,7 @@ mod macos_impl {
                 self.card_size = card_size;
                 let panel_size = NSSize::new(
                     BANNER_WIDTH + SHADOW_PAD_X * 2.0,
-                    banner_h + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM,
+                    banner_h + self.panel_pad_top() + SHADOW_PAD_BOTTOM,
                 );
 
                 self.root_view
@@ -2216,15 +2317,19 @@ mod macos_impl {
             let oy = card_y - SHADOW_PAD_BOTTOM;
             let panel_size = NSSize::new(
                 self.card_size.width + SHADOW_PAD_X * 2.0,
-                self.card_size.height + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM,
+                self.card_size.height + self.panel_pad_top() + SHADOW_PAD_BOTTOM,
             );
             let origin_changed =
                 (prev_frame.origin.x - ox).abs() > 0.5 || (prev_frame.origin.y - oy).abs() > 0.5;
-            if needs_layout || origin_changed {
+            let height_changed = (prev_frame.size.height - panel_size.height).abs() > 0.5;
+            if needs_layout || origin_changed || height_changed {
                 self.panel
                     .setFrame_display(NSRect::new(NSPoint::new(ox, oy), panel_size), was_visible);
             }
             if !was_visible {
+                if let Some(layer) = self.shadow_view.layer() {
+                    quiet_ca(|| layer.setOpacity(0.0));
+                }
                 self.panel.orderFrontRegardless();
                 self.play_entrance_animation(reduce_motion);
             }
@@ -2301,22 +2406,36 @@ mod macos_impl {
         }
     }
 
+    fn end_slide_headroom_deferred(generation: u64) {
+        if CLOSE_GENERATION.with(Cell::get) != generation {
+            return;
+        }
+        BANNER.with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut()
+                && let Some(banner) = guard.as_mut().filter(|b| !b.closing)
+            {
+                banner.set_slide_headroom(false);
+            }
+        });
+    }
+
+    fn screen_frames(screen: &NSScreen) -> (ScreenRect, ScreenRect) {
+        (
+            ns_rect_to_screen_rect(screen.frame()),
+            ns_rect_to_screen_rect(screen.visibleFrame()),
+        )
+    }
+
     fn active_screen_frames(mtm: MainThreadMarker) -> Option<(ScreenRect, ScreenRect)> {
         let cursor = NSEvent::mouseLocation();
-        let frames = |s: &NSScreen| {
-            (
-                ns_rect_to_screen_rect(s.frame()),
-                ns_rect_to_screen_rect(s.visibleFrame()),
-            )
-        };
         let screens = NSScreen::screens(mtm);
         for screen in &screens {
-            let (full, visible) = frames(&screen);
+            let (full, visible) = screen_frames(&screen);
             if full.contains((cursor.x, cursor.y)) {
                 return Some((full, visible));
             }
         }
-        NSScreen::mainScreen(mtm).map(|s| frames(&s))
+        NSScreen::mainScreen(mtm).map(|s| screen_frames(&s))
     }
 
     pub(super) fn show_banner(
@@ -2417,10 +2536,10 @@ mod windows_impl {
         DT_EDITCONTROL, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK,
         DeleteDC, DeleteObject, DrawTextW, EndPaint, ExtCreatePen, FillRect, GetDC,
         GetMonitorInfoW, GetStockObject, GetTextMetricsW, HDC, HFONT, InvalidateRect, LOGBRUSH,
-        MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint, NULL_BRUSH, PAINTSTRUCT,
-        PS_ENDCAP_ROUND, PS_GEOMETRIC, PS_INSIDEFRAME, PS_JOIN_ROUND, PS_SOLID, Polyline,
-        Rectangle, ReleaseDC, RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor,
-        TEXTMETRICW, TRANSPARENT,
+        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+        MonitorFromWindow, NULL_BRUSH, PAINTSTRUCT, PS_ENDCAP_ROUND, PS_GEOMETRIC, PS_INSIDEFRAME,
+        PS_JOIN_ROUND, PS_SOLID, Polyline, Rectangle, ReleaseDC, RoundRect, SRCCOPY, SelectObject,
+        SetBkMode, SetTextColor, TEXTMETRICW, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
@@ -2453,7 +2572,7 @@ mod windows_impl {
         PreBreakCountdown, ProgressTimeline, banner_starts_fresh, border_progress_polyline,
         buttons_armed, compute_windows_banner_origin, cozy_ease_in_t, cozy_ease_out_t,
         hover_freeze_ended, hover_wants_hold, pointer_moved_since_show, push_banner_command,
-        resolve_dark_mode, rgb_to_bgr,
+        resolve_dark_mode, rgb_to_bgr, select_banner_display,
     };
     use crate::console::encode_wide_nul as wide_z;
 
@@ -3216,8 +3335,25 @@ mod windows_impl {
             let mut cursor = POINT { x: 0, y: 0 };
             // SAFETY: `cursor` is writable storage for a `POINT`.
             unsafe { GetCursorPos(&mut cursor) };
-            // SAFETY: `MONITOR_DEFAULTTOPRIMARY` always returns a monitor handle.
-            let monitor = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) };
+            let was_exiting = matches!(self.slide, SlideState::Exiting { .. });
+            // SAFETY: `self.hwnd` is the live banner window.
+            let was_visible = unsafe { IsWindowVisible(self.hwnd) } != 0 && !was_exiting;
+            let monitor = select_banner_display(
+                was_visible,
+                || {
+                    // SAFETY: `self.hwnd` is live and `MONITOR_DEFAULTTONEAREST` returns a monitor handle or null.
+                    let m = unsafe { MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST) };
+                    (!m.is_null()).then_some(m)
+                },
+                || {
+                    // SAFETY: `MONITOR_DEFAULTTOPRIMARY` returns a monitor handle or null.
+                    let m = unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTOPRIMARY) };
+                    (!m.is_null()).then_some(m)
+                },
+            )
+            .ok_or_else(|| {
+                PlatformError::Unavailable("Windows display monitor unavailable".to_owned())
+            })?;
             // SAFETY: all-zero bytes are a valid `MONITORINFO` value.
             let mut info: MONITORINFO = unsafe { zeroed() };
             info.cbSize = size_u32::<MONITORINFO>();
@@ -3233,11 +3369,6 @@ mod windows_impl {
             unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) };
             let dpi = i32::try_from(dpi_x).unwrap_or(BASE_DPI);
 
-            if matches!(self.slide, SlideState::Exiting { .. }) {
-                self.slide = SlideState::Idle;
-                self.set_alpha(255);
-            }
-
             let summary: Vec<u16> = summary.encode_utf16().collect();
             let body: Vec<u16> = body.encode_utf16().collect();
             let summary_changed = self.summary != summary;
@@ -3245,8 +3376,6 @@ mod windows_impl {
             let mode_changed = self.countdown.is_some() != countdown.is_some();
             let dpi_changed = self.dpi != dpi;
             let actions_changed = self.actions.as_ref() != actions;
-            // SAFETY: `self.hwnd` is the live banner window.
-            let was_visible = unsafe { IsWindowVisible(self.hwnd) } != 0;
             let reduce_motion = windows_reduce_motion();
             let held = actions.is_some_and(|a| a.held);
             self.summary = summary;
@@ -3357,6 +3486,10 @@ mod windows_impl {
                         self.size.1,
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
+                }
+                if was_exiting {
+                    // SAFETY: `self.hwnd` is the live banner window.
+                    unsafe { InvalidateRect(self.hwnd, ptr::null(), 0) };
                 }
                 self.shown_at = Some(now);
                 self.slide = SlideState::Entering {
@@ -4601,5 +4734,43 @@ mod tests {
             vec![BannerCommand::Hold(true), BannerCommand::Postpone]
         );
         assert!(notifier.take_commands().is_empty());
+    }
+
+    #[test]
+    fn macos_slide_from_top_offset_matches_layer_coordinate_orientation() {
+        assert!((macos_slide_from_top_offset(24.0, false) - 24.0).abs() < f64::EPSILON);
+        assert!((macos_slide_from_top_offset(24.0, true) + 24.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn select_banner_display_keeps_anchored_display_while_visible_and_uses_cursor_on_show() {
+        assert_eq!(
+            select_banner_display(
+                false,
+                || -> Option<&'static str> {
+                    unreachable!("initial show must prefer cursor display before anchored fallback")
+                },
+                || Some("cursor-display"),
+            ),
+            Some("cursor-display")
+        );
+        assert_eq!(
+            select_banner_display(
+                true,
+                || Some("anchored-display"),
+                || -> Option<&'static str> {
+                    unreachable!("visible banner must stay anchored to its current display")
+                },
+            ),
+            Some("anchored-display")
+        );
+        assert_eq!(
+            select_banner_display(false, || Some("anchored-fallback"), || None),
+            Some("anchored-fallback")
+        );
+        assert_eq!(
+            select_banner_display(true, || None, || Some("cursor-fallback")),
+            Some("cursor-fallback")
+        );
     }
 }

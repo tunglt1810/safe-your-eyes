@@ -1835,7 +1835,8 @@ Sink Input #99
         let mut snap = MeetingSnapshot::default();
         collect_linux_camera_users_in(proc_root, 100, None, &mut snap);
         assert!(snap.detected);
-        assert_eq!(snap.app_names, vec!["zoom", "CptHost"]);
+        snap.app_names.sort();
+        assert_eq!(snap.app_names, vec!["CptHost", "zoom"]);
         Ok(())
     }
 

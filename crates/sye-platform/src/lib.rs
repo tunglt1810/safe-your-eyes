@@ -13,6 +13,7 @@ mod feedback;
 mod idle;
 mod ipc;
 mod locale;
+mod meeting;
 mod notify;
 mod overlay;
 mod paths;

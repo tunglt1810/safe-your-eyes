@@ -773,8 +773,8 @@ pub(crate) fn border_progress_polyline(
 
 #[cfg(any(target_os = "macos", test))]
 #[must_use]
-pub(crate) const fn macos_slide_from_top_offset(offset: f64, geometry_flipped: bool) -> f64 {
-    if geometry_flipped { -offset } else { offset }
+pub(crate) const fn macos_slide_from_top_offset(offset: f64, superlayer_flipped: bool) -> f64 {
+    if superlayer_flipped { -offset } else { offset }
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -1811,7 +1811,10 @@ mod macos_impl {
                 &timing,
             );
             if !reduce_motion {
-                let slide_y = macos_slide_from_top_offset(SLIDE_OFFSET, layer.isGeometryFlipped());
+                let slide_y = macos_slide_from_top_offset(
+                    SLIDE_OFFSET,
+                    layer.superlayer().is_some_and(|s| s.isGeometryFlipped()),
+                );
                 Self::add_number_animation(
                     &layer,
                     ns_string!("transform.translation.y"),
@@ -1852,7 +1855,10 @@ mod macos_impl {
                 &timing,
             );
             if !system_reduce_motion() {
-                let slide_y = macos_slide_from_top_offset(SLIDE_OFFSET, layer.isGeometryFlipped());
+                let slide_y = macos_slide_from_top_offset(
+                    SLIDE_OFFSET,
+                    layer.superlayer().is_some_and(|s| s.isGeometryFlipped()),
+                );
                 Self::add_number_animation(
                     &layer,
                     ns_string!("transform.translation.y"),

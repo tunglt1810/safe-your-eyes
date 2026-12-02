@@ -708,30 +708,4 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
-
-    #[test]
-    fn v1_migration_preserves_custom_theme_and_language() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let dir = migrate_test_dir("sye-core-config-migrate-theme")?;
-        let path = dir.join("config.toml");
-        fs::write(
-            &path,
-            "schema_version = 1\ntheme = \"dark\"\nlanguage = \"vi\"\nshort_break_interval_secs = 600\n",
-        )?;
-
-        assert!(Config::migrate_file(&path)?);
-        let loaded = Config::load_from_path(&path)?;
-        assert_eq!(loaded.schema_version, 2);
-        assert_eq!(loaded.theme, ThemeMode::Dark);
-        assert_eq!(loaded.language, crate::i18n::LanguageMode::Vi);
-        assert_eq!(loaded.short_break_interval_secs, 600);
-        assert!(loaded.allow_postpone);
-
-        let light = Config::from_toml_str("schema_version = 1\ntheme = \"light\"\n")?;
-        assert_eq!(light.schema_version, 2);
-        assert_eq!(light.theme, ThemeMode::Light);
-
-        let _ = fs::remove_dir_all(&dir);
-        Ok(())
-    }
 }

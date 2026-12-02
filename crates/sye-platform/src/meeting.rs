@@ -89,6 +89,7 @@ fn parse_pactl_prop_line(line: &str) -> Option<(&str, &str)> {
 struct PactlStreamBlock<'a> {
     active: bool,
     corked: bool,
+    stream_monitor: bool,
     media_name: Option<&'a str>,
     media_role: Option<&'a str>,
     app_id: Option<&'a str>,
@@ -101,6 +102,9 @@ impl<'a> PactlStreamBlock<'a> {
     fn feed_line(&mut self, trimmed: &'a str) {
         if let Some((key, val)) = parse_pactl_prop_line(trimmed) {
             match key {
+                "stream.monitor" => {
+                    self.stream_monitor = val.eq_ignore_ascii_case("true") || val == "1";
+                }
                 "media.name" => self.media_name = Some(val),
                 "media.role" => self.media_role = Some(val),
                 "application.id" => self.app_id = Some(val),
@@ -129,8 +133,13 @@ impl<'a> PactlStreamBlock<'a> {
     }
 
     fn is_excluded_stream(&self) -> bool {
-        self.media_name
-            .is_some_and(|name| name.eq_ignore_ascii_case("peak detect"))
+        self.stream_monitor
+            || self
+                .media_name
+                .is_some_and(|name| name.eq_ignore_ascii_case("peak detect"))
+            || self.media_role.is_some_and(|role| {
+                role.eq_ignore_ascii_case("dsp") || role.eq_ignore_ascii_case("filter")
+            })
             || is_excluded_meeting_process(self.process_binary)
             || is_excluded_meeting_process(self.app_name)
             || self.app_id.is_some_and(|id| {
@@ -149,10 +158,12 @@ fn parse_pactl_source_outputs(output: &str) -> MeetingSnapshot {
         if !blk.active || blk.corked || blk.is_excluded_stream() {
             return;
         }
-        if let Some(name) = blk.candidate_name()
-            && !is_excluded_meeting_process(Some(&name))
-        {
-            out.push_app(&name);
+        if let Some(name) = blk.candidate_name() {
+            if !is_excluded_meeting_process(Some(&name)) {
+                out.push_app(&name);
+            }
+        } else {
+            out.mark_detected();
         }
     };
 
@@ -377,6 +388,42 @@ fn normalize_windows_uwp_app_name(subkey_name: &str) -> Option<String> {
         .filter(|prefix| !prefix.is_empty())
         .unwrap_or(trimmed);
     Some(normalized.to_owned())
+}
+
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_FILETIME_UNIX_EPOCH_TICKS: u64 = 116_444_736_000_000_000;
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_BOOT_SKEW_TOLERANCE_TICKS: u64 = 600_000_000;
+
+#[cfg(any(target_os = "windows", test))]
+fn compute_windows_boot_floor_filetime(unix_epoch_nanos: u128, uptime_ms: u64) -> Option<u64> {
+    let unix_ticks = u64::try_from(unix_epoch_nanos / 100).ok()?;
+    let now_filetime = WINDOWS_FILETIME_UNIX_EPOCH_TICKS.checked_add(unix_ticks)?;
+    let uptime_ticks = uptime_ms.saturating_mul(10_000);
+    Some(
+        now_filetime
+            .saturating_sub(uptime_ticks)
+            .saturating_sub(WINDOWS_BOOT_SKEW_TOLERANCE_TICKS),
+    )
+}
+
+#[cfg(any(target_os = "windows", test))]
+const fn is_windows_consent_timestamp_active(
+    start: Option<u64>,
+    stop: Option<u64>,
+    boot_floor_filetime: Option<u64>,
+) -> bool {
+    let (Some(start_ticks), Some(0)) = (start, stop) else {
+        return false;
+    };
+    if start_ticks == 0 {
+        return false;
+    }
+    if let Some(floor) = boot_floor_filetime {
+        start_ticks >= floor
+    } else {
+        true
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1011,6 +1058,7 @@ mod windows_impl {
     use std::ffi::c_void;
     use std::mem::size_of;
     use std::ptr;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     use sye_core::{
         is_active_call_helper_process, is_excluded_meeting_process, is_meeting_window_title,
@@ -1033,13 +1081,15 @@ mod windows_impl {
         HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_QWORD, RegCloseKey, RegEnumKeyExW,
         RegGetValueW, RegOpenKeyExW,
     };
+    use windows_sys::Win32::System::SystemInformation::GetTickCount64;
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
     };
 
     use super::{
-        MeetingSnapshot, decode_windows_consent_store_nonpackaged_name,
+        MeetingSnapshot, compute_windows_boot_floor_filetime,
+        decode_windows_consent_store_nonpackaged_name, is_windows_consent_timestamp_active,
         normalize_windows_uwp_app_name, should_accept_windows_render_comm_session,
     };
     use crate::console::encode_wide_nul;
@@ -1100,10 +1150,21 @@ mod windows_impl {
         }
     }
 
-    fn is_consent_entry_active(hkey: HKEY) -> bool {
+    fn query_boot_floor_filetime() -> Option<u64> {
+        let unix_nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()?
+            .as_nanos();
+        // SAFETY: `GetTickCount64` takes no parameters and returns milliseconds since system boot.
+        #[expect(unsafe_code, reason = "Win32 GetTickCount64")]
+        let uptime_ms = unsafe { GetTickCount64() };
+        compute_windows_boot_floor_filetime(unix_nanos, uptime_ms)
+    }
+
+    fn is_consent_entry_active(hkey: HKEY, boot_floor: Option<u64>) -> bool {
         let start = read_reg_u64(hkey, "LastUsedTimeStart");
         let stop = read_reg_u64(hkey, "LastUsedTimeStop");
-        matches!((start, stop), (Some(s), Some(0)) if s > 0)
+        is_windows_consent_timestamp_active(start, stop, boot_floor)
     }
 
     fn enum_registry_subkeys(hkey: HKEY) -> Vec<String> {
@@ -1149,6 +1210,7 @@ mod windows_impl {
     }
 
     fn collect_consent_store(snapshot: &mut MeetingSnapshot) {
+        let boot_floor = query_boot_floor_filetime();
         for base_path in CONSENT_STORE_KEYS {
             let Some(base_key) = RegKeyGuard::open(HKEY_CURRENT_USER, base_path) else {
                 continue;
@@ -1162,7 +1224,7 @@ mod windows_impl {
                         let Some(np_key) = RegKeyGuard::open(entry_key.0, &np_subkey) else {
                             continue;
                         };
-                        if !is_consent_entry_active(np_key.0) {
+                        if !is_consent_entry_active(np_key.0, boot_floor) {
                             continue;
                         }
                         let decoded = decode_windows_consent_store_nonpackaged_name(&np_subkey);
@@ -1175,7 +1237,7 @@ mod windows_impl {
                             snapshot.mark_detected();
                         }
                     }
-                } else if is_consent_entry_active(entry_key.0) {
+                } else if is_consent_entry_active(entry_key.0, boot_floor) {
                     let app_name = normalize_windows_uwp_app_name(&subkey);
                     if is_excluded_meeting_process(app_name.as_deref()) {
                         continue;
@@ -1628,10 +1690,34 @@ Source Output #2
 	Properties:
 		application.name = "Some Meter"
 		media.name = "Peak detect"
+
+Source Output #3
+	Corked: no
+	Properties:
+		media.role = "DSP"
+		application.name = "Easy Effects"
+		application.process.binary = "easyeffects"
+
+Source Output #4
+	Corked: no
+	Properties:
+		stream.monitor = "true"
+		application.name = "Plasma Audio Volume"
+		application.process.binary = "plasmashell"
 "#;
         let empty_snap = parse_pactl_source_outputs(only_excluded);
         assert!(!empty_snap.detected);
         assert!(empty_snap.app_names.is_empty());
+
+        let anon_mic = r#"
+Source Output #9
+	Corked: no
+	Properties:
+		media.name = "RecordStream"
+"#;
+        let anon_mic_snap = parse_pactl_source_outputs(anon_mic);
+        assert!(anon_mic_snap.detected);
+        assert!(anon_mic_snap.app_names.is_empty());
     }
 
     #[test]
@@ -1797,6 +1883,35 @@ Sink Input #99
             normalize_windows_uwp_app_name("CustomCommApp"),
             Some("CustomCommApp".to_owned())
         );
+
+        let unix_nanos: u128 = 1_700_000_000_000_000_000;
+        let uptime_ms: u64 = 3_600_000;
+        let floor = compute_windows_boot_floor_filetime(unix_nanos, uptime_ms);
+        assert!(floor.is_some());
+        let boot_floor = floor.unwrap_or(0);
+        // Active session started during the current boot -> accepted.
+        assert!(is_windows_consent_timestamp_active(
+            Some(boot_floor + 1_000_000),
+            Some(0),
+            floor
+        ));
+        // Orphaned `LastUsedTimeStop == 0` from before reboot/BSOD -> rejected.
+        assert!(!is_windows_consent_timestamp_active(
+            Some(boot_floor - 1),
+            Some(0),
+            floor
+        ));
+        // Closed session (`LastUsedTimeStop > 0`) or zero start -> rejected.
+        assert!(!is_windows_consent_timestamp_active(
+            Some(boot_floor + 100),
+            Some(boot_floor + 200),
+            floor
+        ));
+        assert!(!is_windows_consent_timestamp_active(
+            Some(0),
+            Some(0),
+            floor
+        ));
 
         // Single speaker (`comm == console`): reject general apps, accept known comm apps.
         assert!(!should_accept_windows_render_comm_session(

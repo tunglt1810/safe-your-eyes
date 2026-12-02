@@ -26,6 +26,9 @@ const EXCLUDED_MEETING_PROCESSES: &[&str] = &[
     "pulseaudio",
     "pipewire",
     "wireplumber",
+    "easyeffects",
+    "pulseeffects",
+    "cava",
 ];
 
 const EXCLUDED_VIRTUAL_DEVICES: &[&str] = &[
@@ -54,7 +57,9 @@ const KNOWN_COMMUNICATION_APPS: &[&str] = &[
     "cphost",
     "cpthost",
     "ms-teams",
+    "ms-teams_modulehost",
     "teams",
+    "teams-for-linux",
     "webex",
     "ciscocollabhost",
     "slack",
@@ -81,8 +86,6 @@ const KNOWN_COMMUNICATION_APPS: &[&str] = &[
     "wechat",
     "messenger",
 ];
-
-const ACTIVE_CALL_HELPER_PROCESSES: &[&str] = &["cpthost"];
 
 const BROWSER_PROCESSES: &[&str] = &[
     "chrome", "chromium", "msedge", "firefox", "brave", "arc", "vivaldi", "opera", "safari", "zen",
@@ -117,11 +120,40 @@ const STATIC_PAGE_PHRASES: &[&str] = &[
     "log in",
     "login",
     "help center",
+    "video conferencing",
 ];
 
 const IDLE_TEAMS_TABS: &[&str] = &[
-    "chat", "activity", "calendar", "teams", "files", "calls", "settings", "apps", "help",
-    "sign in", "login",
+    "chat",
+    "new chat",
+    "activity",
+    "calendar",
+    "teams",
+    "teams and channels",
+    "files",
+    "onedrive",
+    "calls",
+    "approvals",
+    "shifts",
+    "tasks",
+    "search",
+    "settings",
+    "apps",
+    "help",
+    "sign in",
+    "login",
+    "trò chuyện",
+    "cuộc trò chuyện mới",
+    "hoạt động",
+    "lịch",
+    "nhóm",
+    "nhóm và kênh",
+    "tệp",
+    "cuộc gọi",
+    "cài đặt",
+    "ứng dụng",
+    "trợ giúp",
+    "đăng nhập",
 ];
 
 fn normalized_stem(name: Option<&str>) -> Option<String> {
@@ -154,8 +186,16 @@ pub fn is_known_communication_app(name: Option<&str>) -> bool {
 }
 
 #[must_use]
+pub fn call_helper_owner_app(name: Option<&str>) -> Option<&'static str> {
+    match normalized_stem(name).as_deref() {
+        Some("cpthost") => Some("zoom"),
+        _ => None,
+    }
+}
+
+#[must_use]
 pub fn is_active_call_helper_process(name: Option<&str>) -> bool {
-    matches_process_list(name, ACTIVE_CALL_HELPER_PROCESSES)
+    call_helper_owner_app(name).is_some()
 }
 
 #[must_use]
@@ -194,15 +234,21 @@ pub fn is_meeting_window_title(process_name: Option<&str>, title: &str) -> bool 
     if is_static_page_title(tab) {
         return false;
     }
+    let clean = strip_leading_unread_badge(tab);
     // Native Zoom keeps "Zoom Workplace" on its idle lobby window; only treat it as a meeting
     // signal inside browsers where Zoom Web Client mounts live sessions under that title.
-    if tab.contains("zoom meeting") || (is_browser && tab.contains("zoom workplace")) {
+    if clean.contains("zoom meeting")
+        || (is_browser
+            && (clean == "zoom workplace"
+                || clean.ends_with("- zoom workplace")
+                || clean.ends_with("| zoom workplace")))
+    {
         return true;
     }
-    if tab.contains("cisco webex") || tab.contains("jitsi meet") {
+    if has_webex_meeting_title(clean) || has_jitsi_meeting_title(clean) {
         return true;
     }
-    has_gather_meeting_title(tab)
+    has_gather_meeting_title(clean)
 }
 
 #[must_use]
@@ -217,6 +263,20 @@ fn strip_browser_suffix(lower_title: &str) -> &str {
         }
     }
     lower_title
+}
+
+fn strip_leading_unread_badge(text: &str) -> &str {
+    let trimmed = text.trim();
+    for (open, close) in [('(', ')'), ('[', ']')] {
+        if let Some(rest) = trimmed.strip_prefix(open)
+            && let Some((digits, after)) = rest.split_once(close)
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit() || c == '+')
+        {
+            return after.trim();
+        }
+    }
+    trimmed
 }
 
 fn is_static_page_title(tab: &str) -> bool {
@@ -251,25 +311,49 @@ fn has_google_meet_title(tab: &str) -> bool {
 }
 
 fn has_teams_meeting_title(tab: &str, stem: Option<&str>) -> bool {
-    if matches!(stem, Some("ms-teams" | "teams")) && tab.starts_with("call with ") {
-        return !is_static_page_title(tab);
+    let clean = strip_leading_unread_badge(tab);
+    let is_teams_proc = matches!(stem, Some("ms-teams" | "teams" | "teams-for-linux"));
+    if is_teams_proc && (clean.starts_with("call with ") || clean.starts_with("cuộc gọi với "))
+    {
+        return !is_static_page_title(clean);
     }
-    if !tab.contains("microsoft teams") || is_static_page_title(tab) {
+    if !clean.contains("microsoft teams") || is_static_page_title(clean) {
         return false;
     }
-    if tab.contains("call with ") {
+    if clean.contains("call with ") || clean.contains("cuộc gọi với ") {
         return true;
     }
-    if let Some((prefix, _)) = tab.split_once("| microsoft teams") {
-        let trimmed_prefix = prefix.trim();
-        if trimmed_prefix.is_empty() {
+    if let Some((prefix, after)) = clean.split_once("| microsoft teams") {
+        if !after.trim().is_empty() {
             return false;
         }
-        let first_seg = trimmed_prefix
-            .split_once('|')
-            .map_or(trimmed_prefix, |(first, _)| first)
-            .trim();
-        return !first_seg.is_empty() && !IDLE_TEAMS_TABS.contains(&first_seg);
+        let subject = strip_leading_unread_badge(prefix);
+        return !subject.is_empty()
+            && !subject.contains('|')
+            && !IDLE_TEAMS_TABS.contains(&subject);
+    }
+    false
+}
+
+fn has_webex_meeting_title(clean: &str) -> bool {
+    if clean.contains("webex meeting") {
+        return true;
+    }
+    for sep in ["| cisco webex", "| webex", "- cisco webex"] {
+        if let Some((before, after)) = clean.split_once(sep) {
+            let room = before.trim();
+            if !room.is_empty() && after.trim().is_empty() && !is_static_page_title(room) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_jitsi_meeting_title(clean: &str) -> bool {
+    if let Some((before, after)) = clean.split_once("| jitsi meet") {
+        let room = before.trim();
+        return !room.is_empty() && after.trim().is_empty() && !is_static_page_title(room);
     }
     false
 }
@@ -327,6 +411,9 @@ mod tests {
             "pulseaudio",
             "pipewire",
             "wireplumber",
+            "easyeffects",
+            "pulseeffects",
+            "cava",
         ] {
             assert!(
                 is_excluded_meeting_process(Some(name)),
@@ -393,7 +480,9 @@ mod tests {
             "cphost",
             "CptHost.exe",
             "ms-teams.exe",
+            "ms-teams_modulehost.exe",
             "Teams.exe",
+            "teams-for-linux",
             "webex.exe",
             "CiscoCollabHost.exe",
             "Slack.exe",
@@ -444,7 +533,13 @@ mod tests {
     }
 
     #[test]
-    fn active_call_helper_process_matches_cpthost_only() {
+    fn active_call_helper_process_matches_cpthost_and_maps_to_zoom() {
+        assert_eq!(call_helper_owner_app(Some("cpthost")), Some("zoom"));
+        assert_eq!(call_helper_owner_app(Some("CptHost.exe")), Some("zoom"));
+        assert_eq!(call_helper_owner_app(Some("  CPTHOST.EXE  ")), Some("zoom"));
+        assert_eq!(call_helper_owner_app(Some("zoom")), None);
+        assert_eq!(call_helper_owner_app(None), None);
+
         assert!(is_active_call_helper_process(Some("cpthost")));
         assert!(is_active_call_helper_process(Some("CptHost.exe")));
         assert!(is_active_call_helper_process(Some("  CPTHOST.EXE  ")));
@@ -471,6 +566,10 @@ mod tests {
                 "Daily Standup | Microsoft Teams - Microsoft Edge",
             ),
             (
+                Some("chrome"),
+                "(2) Daily Standup | Microsoft Teams - Google Chrome",
+            ),
+            (
                 Some("msedge"),
                 "Q3 Overview | Microsoft Teams - Microsoft Edge",
             ),
@@ -479,11 +578,14 @@ mod tests {
                 "Call with Alice | Microsoft Teams - Microsoft Edge",
             ),
             (Some("ms-teams.exe"), "Call with Bob"),
+            (Some("ms-teams.exe"), "Cuộc gọi với Minh"),
             (Some("teams.exe"), "Architecture Sync | Microsoft Teams"),
             (Some("brave"), "Slack | Huddle: #engineering - Brave"),
             (Some("chrome"), "Slack | Huddle: #support - Chrome"),
             (Some("slack"), "Huddle - #general"),
-            (Some("vivaldi"), "Cisco Webex - Vivaldi"),
+            (Some("vivaldi"), "Cisco Webex Meeting - Vivaldi"),
+            (Some("vivaldi"), "Design Sync | Cisco Webex - Vivaldi"),
+            (Some("webex.exe"), "Cisco Webex Meeting"),
             (Some("opera"), "Team Sync | Jitsi Meet - Opera"),
             (Some("safari"), "Office | Gather - Safari"),
             (Some("arc"), "Gather - Arc"),
@@ -502,14 +604,30 @@ mod tests {
             (Some("chrome"), "Google Meet - Google Chrome"),
             (Some("firefox"), "Zoom documentation - Firefox"),
             (Some("firefox"), "Zoom Meeting documentation - Firefox"),
+            (Some("chrome"), "What's New in Zoom Workplace - Chrome"),
             (Some("zoom.exe"), "Zoom Workplace"),
             (Some("ms-teams.exe"), "Chat | Alice | Microsoft Teams"),
+            (Some("ms-teams.exe"), "(1) Chat | Alice | Microsoft Teams"),
             (Some("ms-teams.exe"), "Activity | Microsoft Teams"),
+            (Some("ms-teams.exe"), "(99+) Activity | Microsoft Teams"),
+            (
+                Some("ms-teams.exe"),
+                "General | Engineering | Microsoft Teams",
+            ),
+            (Some("ms-teams.exe"), "Trò chuyện | Alice | Microsoft Teams"),
+            (Some("ms-teams.exe"), "(3) Hoạt động | Microsoft Teams"),
+            (
+                Some("chrome"),
+                "Video Conferencing, Meetings, Calling | Microsoft Teams - Chrome",
+            ),
             (Some("chrome"), "Microsoft Teams - Chrome"),
             (Some("chrome"), "Rugby huddle strategy - Chrome"),
             (Some("slack"), "Slack | #general | Acme"),
             (Some("chrome"), "How to gather metrics - Chrome"),
+            (Some("chrome"), "Jitsi Meet - Chrome"),
             (Some("chrome"), "Jitsi Meet docs - Chrome"),
+            (Some("webex.exe"), "Cisco Webex"),
+            (Some("vivaldi"), "Cisco Webex - Vivaldi"),
             (Some("chrome"), "Cisco Webex pricing - Chrome"),
             (Some("code"), "Meet - abc-defg-hij - Chrome"),
             (None, "Zoom Meeting"),

@@ -299,7 +299,7 @@ impl DoNotDisturbPolicy {
         }
         if cfg.while_in_meeting
             && crate::meeting::is_meeting_context(ctx)
-            && !all_meeting_apps_allowed(&ctx.meeting_app_names, &cfg.take_break_windows)
+            && !is_meeting_allowed_by_windows(ctx, &cfg.take_break_windows)
         {
             return DndDecision::Suppress(DndReason::Meeting);
         }
@@ -319,8 +319,20 @@ impl DoNotDisturbPolicy {
     }
 }
 
-fn all_meeting_apps_allowed(app_names: &[String], take_break_windows: &[String]) -> bool {
-    if app_names.is_empty() || take_break_windows.is_empty() {
+fn app_matches_any_needle(app: &str, needles: &[String]) -> bool {
+    let trimmed = app.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    let owner = crate::meeting::call_helper_owner_app(Some(trimmed));
+    needles
+        .iter()
+        .any(|needle| lower.contains(needle) || owner.is_some_and(|o| o.contains(needle)))
+}
+
+fn is_meeting_allowed_by_windows(ctx: &DndContext, take_break_windows: &[String]) -> bool {
+    if take_break_windows.is_empty() {
         return false;
     }
     let needles: Vec<String> = take_break_windows
@@ -332,14 +344,23 @@ fn all_meeting_apps_allowed(app_names: &[String], take_break_windows: &[String])
     if needles.is_empty() {
         return false;
     }
-    app_names.iter().all(|app| {
-        let trimmed = app.trim();
-        if trimmed.is_empty() {
+
+    let helper_active = ctx
+        .active_process_name
+        .as_deref()
+        .filter(|name| crate::meeting::is_active_call_helper_process(Some(name)));
+
+    if ctx.meeting_app_names.is_empty() {
+        if ctx.meeting_detected {
             return false;
         }
-        let lower = trimmed.to_lowercase();
-        needles.iter().any(|needle| lower.contains(needle))
-    })
+        return helper_active.is_some_and(|name| app_matches_any_needle(name, &needles));
+    }
+
+    ctx.meeting_app_names
+        .iter()
+        .all(|app| app_matches_any_needle(app, &needles))
+        && helper_active.is_none_or(|name| app_matches_any_needle(name, &needles))
 }
 
 fn matches_context_window(ctx: &DndContext, patterns: &[String]) -> bool {
@@ -349,6 +370,7 @@ fn matches_context_window(ctx: &DndContext, patterns: &[String]) -> bool {
     let candidates: Vec<String> = [
         ctx.active_window_class.as_deref(),
         ctx.active_process_name.as_deref(),
+        crate::meeting::call_helper_owner_app(ctx.active_process_name.as_deref()),
     ]
     .into_iter()
     .flatten()
@@ -942,6 +964,29 @@ mod tests {
             DndDecision::Allow
         );
 
+        let zoom_with_cpthost_ctx = DndContext {
+            active_process_name: Some("firefox".to_owned()),
+            meeting_detected: true,
+            meeting_app_names: vec!["Zoom.exe".to_owned(), "CptHost.exe".to_owned()],
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &zoom_with_cpthost_ctx),
+            DndDecision::Allow
+        );
+
+        let zoom_fullscreen_cpthost = DndContext {
+            is_fullscreen: true,
+            active_process_name: Some("CptHost.exe".to_owned()),
+            meeting_detected: true,
+            meeting_app_names: vec!["Zoom.exe".to_owned(), "CptHost.exe".to_owned()],
+            ..DndContext::default()
+        };
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &zoom_fullscreen_cpthost),
+            DndDecision::Allow
+        );
+
         // Scenario 3: Two meeting apps where only one is in take_break_windows -> Suppress(Meeting).
         let mixed_apps = DndContext {
             meeting_detected: true,
@@ -965,7 +1010,7 @@ mod tests {
             DndDecision::Suppress(DndReason::Meeting)
         );
 
-        // Helper process cpthost triggers meeting suppression even without meeting_detected.
+        // Helper process cpthost triggers meeting suppression unless its owner app is allowed.
         let helper_meeting = DndContext {
             active_process_name: Some("CptHost.exe".to_owned()),
             ..DndContext::default()
@@ -973,6 +1018,10 @@ mod tests {
         assert_eq!(
             DoNotDisturbPolicy::evaluate(&meeting_only, &helper_meeting),
             DndDecision::Suppress(DndReason::Meeting)
+        );
+        assert_eq!(
+            DoNotDisturbPolicy::evaluate(&allowed_meeting_cfg, &helper_meeting),
+            DndDecision::Allow
         );
 
         // Precedence: OnBattery (2) > SkipWindow (3) > Meeting (4) > Fullscreen/Gaming/SystemInhibited (6..8).

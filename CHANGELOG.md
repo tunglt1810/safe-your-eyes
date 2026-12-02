@@ -2,6 +2,12 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
+## [0.8.1] - 2026-12-02
+
+### Fixed
+
+- Pre-break banner (macOS and Windows): eliminate the outer-edge gap around the clockwise border progress ring (most visible in Light theme) by clipping double-width perimeter strokes flush over an inset card surface, and hide zero-progress endcap artifacts.
+
 ## [0.8.0] - 2026-12-02
 
 ### Added

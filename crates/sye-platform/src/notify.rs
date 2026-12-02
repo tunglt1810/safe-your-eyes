@@ -991,7 +991,8 @@ mod macos_impl {
         NSBackingStoreType, NSColor, NSEvent, NSFont, NSFontWeightBold, NSFontWeightRegular,
         NSFontWeightSemibold, NSImage, NSImageView, NSLineBreakMode, NSPanel, NSResponder,
         NSScreen, NSStatusWindowLevel, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
-        NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask, NSWorkspace,
+        NSWindow, NSWindowAnimationBehavior, NSWindowCollectionBehavior, NSWindowStyleMask,
+        NSWorkspace,
     };
     use objc2_core_foundation::{CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{CGColor, CGMutablePath, CGPath};
@@ -1021,7 +1022,7 @@ mod macos_impl {
     const MIN_NOTICE_HEIGHT: f64 = layout::MIN_NOTICE_HEIGHT as f64;
     const CORNER_RADIUS: f64 = 16.0;
     const SHADOW_PAD_X: f64 = 16.0;
-    const SHADOW_PAD_TOP: f64 = 16.0;
+    const SHADOW_PAD_TOP: f64 = 12.0;
     const SHADOW_PAD_BOTTOM: f64 = 24.0;
     const SHADOW_RADIUS: f64 = 8.0;
     const SHADOW_OFFSET_Y: f64 = -4.0;
@@ -1041,6 +1042,7 @@ mod macos_impl {
     const ROW_GAP: f64 = 12.0;
     const RING_WIDTH: f64 = 3.0;
     const SLIDE_OFFSET: f64 = 24.0;
+    const PANEL_PAD_TOP: f64 = SHADOW_PAD_TOP + SLIDE_OFFSET;
     const COZY_EASE_IN: (f32, f32, f32, f32) = (0.4, 0.0, 1.0, 1.0);
     const FULL_TEXT_WIDTH: f64 = BANNER_WIDTH - TEXT_X - PAD_X;
     const COUNTDOWN_TEXT_WIDTH: f64 = BANNER_WIDTH - TEXT_X - PAD_X - BADGE_GAP - BADGE_WIDTH;
@@ -1291,6 +1293,26 @@ mod macos_impl {
         }
     );
 
+    define_class!(
+        #[unsafe(super(NSPanel, NSWindow, NSResponder, NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "SyePreBreakBannerPanel"]
+        struct BannerPanel;
+
+        impl BannerPanel {
+            // Keep transparent slide-in headroom above `visibleFrame` so AppKit does not clamp
+            // the window downward beneath the menu bar.
+            #[unsafe(method(constrainFrameRect:toScreen:))]
+            fn constrain_frame_rect_to_screen(
+                &self,
+                frame_rect: NSRect,
+                _screen: Option<&NSScreen>,
+            ) -> NSRect {
+                frame_rect
+            }
+        }
+    );
+
     struct BannerButton {
         view: Retained<NSView>,
         label: Retained<NSTextField>,
@@ -1350,7 +1372,7 @@ mod macos_impl {
     }
 
     struct PreBreakBanner {
-        panel: Retained<NSPanel>,
+        panel: Retained<BannerPanel>,
         root_view: Retained<NSView>,
         shadow_view: Retained<NSView>,
         card_view: Retained<NSView>,
@@ -1389,17 +1411,21 @@ mod macos_impl {
             let initial_card_rect = NSRect::new(NSPoint::new(0.0, 0.0), initial_card_size);
             let initial_panel_size = NSSize::new(
                 BANNER_WIDTH + SHADOW_PAD_X * 2.0,
-                MIN_NOTICE_HEIGHT + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM,
+                MIN_NOTICE_HEIGHT + PANEL_PAD_TOP + SHADOW_PAD_BOTTOM,
             );
             let initial_panel_rect = NSRect::new(NSPoint::new(0.0, 0.0), initial_panel_size);
-            let panel = NSPanel::initWithContentRect_styleMask_backing_defer(
-                NSPanel::alloc(mtm),
-                initial_panel_rect,
-                NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-                NSBackingStoreType::Buffered,
-                false,
-            );
-            // SAFETY: `PreBreakBanner` owns `panel` via `Retained<NSPanel>` and hides it with
+            // SAFETY: `BannerPanel` inherits `-[NSPanel initWithContentRect:styleMask:backing:defer:]`
+            // with no custom ivars.
+            let panel: Retained<BannerPanel> = unsafe {
+                msg_send![
+                    BannerPanel::alloc(mtm),
+                    initWithContentRect: initial_panel_rect,
+                    styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                    backing: NSBackingStoreType::Buffered,
+                    defer: false,
+                ]
+            };
+            // SAFETY: `PreBreakBanner` owns `panel` via `Retained<BannerPanel>` and hides it with
             // `orderOut` on drop, so AppKit must not auto-release it on close.
             unsafe {
                 panel.setReleasedWhenClosed(false);
@@ -2179,7 +2205,7 @@ mod macos_impl {
                 self.card_size = card_size;
                 let panel_size = NSSize::new(
                     BANNER_WIDTH + SHADOW_PAD_X * 2.0,
-                    banner_h + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM,
+                    banner_h + PANEL_PAD_TOP + SHADOW_PAD_BOTTOM,
                 );
 
                 self.root_view
@@ -2253,7 +2279,7 @@ mod macos_impl {
             let oy = card_y - SHADOW_PAD_BOTTOM;
             let panel_size = NSSize::new(
                 self.card_size.width + SHADOW_PAD_X * 2.0,
-                self.card_size.height + SHADOW_PAD_TOP + SHADOW_PAD_BOTTOM,
+                self.card_size.height + PANEL_PAD_TOP + SHADOW_PAD_BOTTOM,
             );
             let origin_changed =
                 (prev_frame.origin.x - ox).abs() > 0.5 || (prev_frame.origin.y - oy).abs() > 0.5;

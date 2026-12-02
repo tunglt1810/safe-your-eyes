@@ -84,7 +84,7 @@ mod banner_layout {
     pub(crate) const PAUSE_ICON_H: i32 = 10;
     pub(crate) const PAUSE_ICON_GAP: i32 = 5;
 
-    #[cfg(any(target_os = "macos", test))]
+    #[cfg(target_os = "macos")]
     pub(crate) fn clamp_badge_width(text_width: i32, held: bool) -> i32 {
         let icon = if held {
             PAUSE_ICON_W + PAUSE_ICON_GAP
@@ -3532,9 +3532,7 @@ mod windows_impl {
         }
 
         fn button_index_at(&self, x: i32, y: i32) -> Option<usize> {
-            if self.countdown.is_none() {
-                return None;
-            }
+            self.countdown?;
             self.buttons
                 .iter()
                 .position(|btn| rect_contains_point(btn.rect, x, y))

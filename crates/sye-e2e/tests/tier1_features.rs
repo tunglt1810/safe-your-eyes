@@ -969,3 +969,156 @@ fn test_t1_man_05_indefinite_disable_zero_and_omitted() {
         assert_eq!(env.status_json(None)["enabled"].as_bool(), Some(true));
     }
 }
+
+#[test]
+fn test_t1_insights_persists_across_restart_and_reports_in_status() {
+    let env = SyeTestEnv::new("test_t1_insights_persists_across_restart_and_reports_in_status");
+    let cfg = env.write_profile_config(
+        "short_break_interval_secs = 30\n\
+         short_break_duration_secs = 1\n",
+    );
+    let d1 = env.start_daemon(DaemonOptions::headless(&cfg));
+
+    let st_init = env.status_json(None);
+    env.assert_status_schema(&st_init, Some(true));
+    assert_eq!(
+        st_init["insights"]["today_completed"].as_u64(),
+        Some(0),
+        "Expected initial today_completed == 0, got {st_init}"
+    );
+    assert_eq!(
+        st_init["insights"]["total_completed"].as_u64(),
+        Some(0),
+        "Expected initial total_completed == 0, got {st_init}"
+    );
+
+    let text_init = env.run_cli(&["--status"], Some(&env.default_socket), None);
+    assert_eq!(
+        text_init.exit_code(),
+        0,
+        "Initial --status failed: stderr={:?}",
+        text_init.stderr
+    );
+    assert!(
+        text_init
+            .stdout
+            .contains("| Today: 0 breaks (0s) | Total rest: 0m"),
+        "Unexpected initial --status output: {:?}",
+        text_init.stdout
+    );
+
+    let sb_res = env.run_cli(&["--short-break"], Some(&env.default_socket), None);
+    assert_eq!(
+        sb_res.exit_code(),
+        0,
+        "--short-break failed: stderr={:?}",
+        sb_res.stderr
+    );
+    env.wait_for_state(
+        &["break"],
+        None,
+        Duration::from_secs(3),
+        Duration::from_millis(80),
+    );
+    env.wait_for_state(
+        &["waiting"],
+        None,
+        Duration::from_secs(5),
+        Duration::from_millis(80),
+    );
+
+    let st_after = env.status_json(None);
+    env.assert_status_schema(&st_after, Some(true));
+    assert_eq!(
+        st_after["insights"]["today_completed"].as_u64(),
+        Some(1),
+        "Expected today_completed == 1, got {st_after}"
+    );
+    assert_eq!(
+        st_after["insights"]["today_short_completed"].as_u64(),
+        Some(1),
+        "Expected today_short_completed == 1, got {st_after}"
+    );
+    assert!(
+        st_after["insights"]["today_rest_secs"]
+            .as_u64()
+            .is_some_and(|secs| secs >= 1),
+        "Expected today_rest_secs >= 1, got {st_after}"
+    );
+    assert_eq!(
+        st_after["insights"]["total_completed"].as_u64(),
+        Some(1),
+        "Expected total_completed == 1, got {st_after}"
+    );
+    assert!(
+        st_after["insights"]["total_rest_secs"]
+            .as_u64()
+            .is_some_and(|secs| secs >= 1),
+        "Expected total_rest_secs >= 1, got {st_after}"
+    );
+
+    let text_after = env.run_cli(&["--status"], Some(&env.default_socket), None);
+    assert_eq!(
+        text_after.exit_code(),
+        0,
+        "Post-break --status failed: stderr={:?}",
+        text_after.stderr
+    );
+    assert!(
+        text_after.stdout.contains("| Today: 1 break ("),
+        "Expected singular break summary in --status output: {:?}",
+        text_after.stdout
+    );
+    assert!(
+        text_after.stdout.contains("| Total rest: "),
+        "Expected total rest summary in --status output: {:?}",
+        text_after.stdout
+    );
+
+    let insights_path = cfg.with_file_name("insights.toml");
+    assert!(
+        insights_path.is_file(),
+        "Expected insights.toml at {}",
+        insights_path.display()
+    );
+    let raw_insights = std::fs::read_to_string(&insights_path);
+    assert!(
+        raw_insights.is_ok(),
+        "Failed to read {}: {:?}",
+        insights_path.display(),
+        raw_insights.err()
+    );
+    if let Ok(text) = raw_insights {
+        let parsed = parse_toml(&text);
+        assert!(parsed.is_ok(), "Invalid insights.toml: {:?}", parsed.err());
+        if let Ok(tbl) = parsed {
+            assert_eq!(
+                tbl.get("schema_version").and_then(toml::Value::as_integer),
+                Some(1),
+                "Expected insights.toml schema_version == 1, got {tbl:?}"
+            );
+        }
+    }
+
+    assert_eq!(
+        env.run_cli(&["--quit"], Some(&env.default_socket), None)
+            .exit_code(),
+        0
+    );
+    assert_eq!(d1.wait(Duration::from_secs(5)).code(), Some(0));
+
+    let d2 = env.start_daemon(DaemonOptions::headless(&cfg));
+    assert!(d2.poll().is_none(), "Restarted daemon exited unexpectedly");
+    let st_restarted = env.status_json(None);
+    env.assert_status_schema(&st_restarted, Some(true));
+    assert_eq!(
+        st_restarted["insights"]["today_completed"].as_u64(),
+        Some(1),
+        "Expected persisted today_completed == 1 after restart, got {st_restarted}"
+    );
+    assert_eq!(
+        st_restarted["insights"]["total_completed"].as_u64(),
+        Some(1),
+        "Expected persisted total_completed == 1 after restart, got {st_restarted}"
+    );
+}

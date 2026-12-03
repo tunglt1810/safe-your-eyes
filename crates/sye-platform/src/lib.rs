@@ -32,7 +32,7 @@ pub use autostart::{
     query_system_autostart, render_linux_desktop_entry, render_macos_launch_agent_plist,
     render_windows_run_command, render_windows_startup_cmd, sync_system_autostart,
 };
-pub use clock::SystemClock;
+pub use clock::{SystemClock, local_today};
 pub use console::{
     detach_console, disable_native_titlebar_drag_for_own_windows, hide_child_console,
     mark_own_windows_fullscreen, sync_own_windows_appearance, take_foreground_for_own_window,
@@ -45,7 +45,8 @@ pub use locale::detect_system_locale;
 pub use notify::{BannerCommand, OsNotifier, format_pre_break_notification_localized};
 pub use overlay::{OVERLAY_SHOWN_SIGNAL, SubprocessOverlayLauncher};
 pub use paths::{
-    AppPaths, resolve_current_exe, session_path_for_config, update_cache_path_for_config,
+    AppPaths, insights_path_for_config, resolve_current_exe, session_path_for_config,
+    update_cache_path_for_config,
 };
 pub use theme_reveal::{
     cancel_theme_transition_snapshot, capture_theme_transition_snapshot,

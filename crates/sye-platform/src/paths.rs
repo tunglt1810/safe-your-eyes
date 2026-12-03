@@ -10,6 +10,7 @@ pub struct AppPaths {
     pub config_file: PathBuf,
     pub session_file: PathBuf,
     pub update_cache_file: PathBuf,
+    pub insights_file: PathBuf,
     pub socket_path: PathBuf,
 }
 
@@ -22,12 +23,14 @@ impl AppPaths {
         let config_file = proj.config_dir().join("config.toml");
         let session_file = proj.data_local_dir().join("session.toml");
         let update_cache_file = proj.data_local_dir().join("update.toml");
+        let insights_file = proj.data_local_dir().join("insights.toml");
         let socket_path = default_socket_path(&proj);
 
         Ok(Self {
             config_file,
             session_file,
             update_cache_file,
+            insights_file,
             socket_path,
         })
     }
@@ -38,7 +41,7 @@ impl AppPaths {
     ) -> Result<Self, PlatformError> {
         match (config_override, socket_override) {
             (Some(config_file), Some(socket_path)) => {
-                let (session_file, update_cache_file) = Self::resolve()
+                let (session_file, update_cache_file, insights_file) = Self::resolve()
                     .ok()
                     .filter(|defaults| defaults.config_file == config_file)
                     .map_or_else(
@@ -46,14 +49,22 @@ impl AppPaths {
                             (
                                 session_path_for_config(&config_file),
                                 update_cache_path_for_config(&config_file),
+                                insights_path_for_config(&config_file),
                             )
                         },
-                        |defaults| (defaults.session_file, defaults.update_cache_file),
+                        |defaults| {
+                            (
+                                defaults.session_file,
+                                defaults.update_cache_file,
+                                defaults.insights_file,
+                            )
+                        },
                     );
                 Ok(Self {
                     config_file,
                     session_file,
                     update_cache_file,
+                    insights_file,
                     socket_path,
                 })
             }
@@ -63,6 +74,7 @@ impl AppPaths {
                     if cfg != paths.config_file {
                         paths.session_file = session_path_for_config(&cfg);
                         paths.update_cache_file = update_cache_path_for_config(&cfg);
+                        paths.insights_file = insights_path_for_config(&cfg);
                     }
                     paths.config_file = cfg;
                 }
@@ -90,6 +102,12 @@ pub fn session_path_for_config(config_path: &Path) -> PathBuf {
 #[must_use]
 pub fn update_cache_path_for_config(config_path: &Path) -> PathBuf {
     sibling_path_for_config(config_path, "update.toml")
+}
+
+/// Returns the insights file path alongside a custom config file.
+#[must_use]
+pub fn insights_path_for_config(config_path: &Path) -> PathBuf {
+    sibling_path_for_config(config_path, "insights.toml")
 }
 
 pub fn resolve_current_exe() -> std::io::Result<PathBuf> {
@@ -131,6 +149,11 @@ mod tests {
             paths.session_file.file_name().and_then(|s| s.to_str()),
             Some("session.toml")
         );
+        assert_eq!(
+            paths.insights_file.file_name().and_then(|s| s.to_str()),
+            Some("insights.toml")
+        );
+        assert_eq!(paths.insights_file.parent(), paths.session_file.parent());
         assert!(!paths.socket_path.as_os_str().is_empty());
         Ok(())
     }
@@ -152,7 +175,17 @@ mod tests {
             paths.update_cache_file,
             tmp.path().join("custom").join("update.toml")
         );
+        assert_eq!(
+            paths.insights_file,
+            tmp.path().join("custom").join("insights.toml")
+        );
         assert_eq!(paths.socket_path, sock);
+
+        let config_only = AppPaths::with_overrides(Some(cfg.clone()), None)?;
+        assert_eq!(
+            config_only.insights_file,
+            crate::insights_path_for_config(&cfg)
+        );
         Ok(())
     }
 
@@ -176,6 +209,10 @@ mod tests {
         assert_eq!(
             session_path_for_config(Path::new("config.toml")),
             PathBuf::from("session.toml")
+        );
+        assert_eq!(
+            crate::insights_path_for_config(Path::new("config.toml")),
+            PathBuf::from("insights.toml")
         );
     }
 }

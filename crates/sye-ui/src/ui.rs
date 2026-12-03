@@ -467,16 +467,43 @@ pub(crate) fn secondary_button_with_disabled(
     disabled: impl Fn() -> bool + Copy + 'static,
     on_press: impl Fn() + 'static,
 ) -> impl IntoElement {
-    button()
-        .disabled(disabled)
-        .on_press(move || {
-            if !disabled() {
-                on_press();
-            }
-        })
-        .h(px(36.0))
-        .px_4()
-        .items_center()
+    secondary_button_styled(label, disabled, on_press, false)
+}
+
+/// Compact 30px secondary pill button aligned to match `destructive_button` height.
+pub(crate) fn compact_secondary_button(
+    label: impl IntoReactive<SharedString>,
+    on_press: impl Fn() + 'static,
+) -> impl IntoElement {
+    secondary_button_styled(label, || false, on_press, true)
+}
+
+fn secondary_button_styled(
+    label: impl IntoReactive<SharedString>,
+    disabled: impl Fn() -> bool + Copy + 'static,
+    on_press: impl Fn() + 'static,
+    compact: bool,
+) -> impl IntoElement {
+    let base = button().disabled(disabled).on_press(move || {
+        if !disabled() {
+            on_press();
+        }
+    });
+    let base = if compact {
+        base.h(px(30.0)).px_3()
+    } else {
+        base.h(px(36.0)).px_4()
+    };
+    let text_el = text(label)
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(colors::TEXT_PRIMARY);
+    let text_el = if compact {
+        text_el.text_xs()
+    } else {
+        text_el.text_sm()
+    };
+
+    base.items_center()
         .justify_center()
         .rounded(radii::PILL)
         .bg(colors::BACKGROUND_SURFACE)
@@ -488,12 +515,7 @@ pub(crate) fn secondary_button_with_disabled(
         .hover(|s| s.bg(colors::OVERLAY_HOVER))
         .active(|s| s.scale(motion::PRESS_SCALE).opacity(0.88))
         .disabled_style(|s| s.opacity(0.45))
-        .child(
-            text(label)
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors::TEXT_PRIMARY),
-        )
+        .child(text_el)
 }
 
 pub(crate) fn destructive_button(

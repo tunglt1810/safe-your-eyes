@@ -268,6 +268,16 @@ fn run_settings_and_sync_autostart(paths: &AppPaths) -> ExitCode {
     #[cfg(not(target_os = "macos"))]
     let on_window_ready: Option<sye_ui::WindowReadyCallback> = None;
 
+    let insights_socket_path = paths.socket_path.clone();
+    let insights_file_path = paths.insights_file.clone();
+    let insights_config = sye_ui::SettingsInsightsConfig {
+        insights_path: Some(paths.insights_file.clone()),
+        local_today: Some(Arc::new(sye_platform::local_today)),
+        on_clear_insights: Some(Arc::new(move || {
+            daemon::clear_insights(&insights_socket_path, &insights_file_path)
+        })),
+    };
+
     let system_locale = sye_platform::detect_system_locale();
 
     match sye_ui::run_settings_with_hooks(
@@ -277,6 +287,7 @@ fn run_settings_and_sync_autostart(paths: &AppPaths) -> ExitCode {
         theme_hooks,
         update_config,
         status_config,
+        insights_config,
         Some(on_send_feedback),
         on_window_ready,
         system_locale,

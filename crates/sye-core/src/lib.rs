@@ -7,6 +7,7 @@ pub mod chime;
 pub mod config;
 pub mod feedback;
 pub mod i18n;
+pub mod insights;
 pub mod ipc;
 pub mod meeting;
 pub mod policies;
@@ -100,6 +101,10 @@ pub use feedback::{
     is_valid_feedback,
 };
 pub use i18n::{LanguageMode, Locale, localize_exercise_name};
+pub use insights::{
+    BreakInsightEvent, DailyBarPoint, DayInsights, INSIGHTS_SCHEMA_VERSION, InsightOutcome,
+    InsightsError, InsightsStore, InsightsSummary, LocalDate,
+};
 pub use ipc::{
     IpcCodecError, IpcCommand, IpcErrorCode, IpcResponse, MAX_IPC_LINE_BYTES, decode_command,
     decode_response, encode_line,

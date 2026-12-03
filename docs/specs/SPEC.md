@@ -69,6 +69,8 @@ Each concept uses one name across this specification and the source code.
 | Locale | `Locale` | Resolved active display language: `En` or `Vi`. |
 | Configuration | `Config` | TOML configuration structure with `schema_version` and validation. |
 | Session state | `SessionState` | Saved queue progress stored in `session.toml`. |
+| Insights store | `InsightsStore` | Local daily break history stored in `insights.toml` with `INSIGHTS_SCHEMA_VERSION`. |
+| Insights summary | `InsightsSummary` | Today and lifetime totals returned in `StatusSnapshot`. |
 | Chime kind | `ChimeKind` | Synthesized WAV chime type: `PreBreak` or `PostBreak`. |
 | IPC message | `IpcCommand`, `IpcResponse` | Single-line JSON messages exchanged between the CLI and the daemon. |
 | Status snapshot | `StatusSnapshot` | Status payload for `--status --json` and the system tray. |
@@ -207,6 +209,9 @@ When `language` is `system`, `sye-platform` detects the operating system locale 
 CLI output remains in English to preserve script and E2E compatibility.
 The Settings window shows `ConfigError` messages in the active `Locale`.
 When `persist_state` is `true`, the daemon writes `SessionState` to `session.toml` using `BreakQueue::persisted_short_index()` and `BreakQueue::persisted_long_index()` so restarts resume at the staged break.
+The daemon records completed, skipped, and postponed breaks in `insights.toml` (`InsightsStore` with `INSIGHTS_SCHEMA_VERSION = 1`) in the same directory as `session.toml` and `update.toml`.
+`InsightsStore` keeps all `YYYY-MM-DD` local-date entries without a 90-day retention cap and sends no data over the network.
+When `insights.toml` is missing or unreadable, `InsightsStore::load_or_default` returns an empty store so the daemon keeps running. When `insights.toml` has a TOML syntax error, the daemon copies it to `insights.toml.bak` before persisting new records. When `insights.toml` has an unsupported `schema_version`, the daemon skips disk writes to preserve the file until the user upgrades or clears insights.
 `Config.autostart` defaults to `true`.
 On the first non-headless launch (when `config.toml` does not exist yet), the daemon registers the login item with `sync_system_autostart` and saves the initial `config.toml` so later launches keep respecting operating system startup changes.
 When `autostart` is `true`, `sye-platform` registers a per-user operating system login item:
@@ -250,7 +255,8 @@ On Linux, `OsNotifier` updates the active `notify-rust` notification in place ea
 
 The CLI and the daemon communicate over a local socket (Unix domain socket on Linux and macOS, named pipe on Windows).
 Each message is one JSON line ended by `\n` (NDJSON) with a 16384-byte maximum length.
-Supported commands are `Status`, `Enable`, `Disable`, `TakeBreak`, `OpenSettings`, and `Quit`.
+Supported commands are `Status`, `Enable`, `Disable`, `TakeBreak`, `ClearInsights`, `OpenSettings`, and `Quit`.
+`IpcCommand::ClearInsights` clears all entries in `InsightsStore` and writes the empty store to `insights.toml`, rolling back in memory if the file write fails.
 The daemon accepts connections in non-blocking mode so `Scheduler::tick()` never stalls behind IPC polling.
 
 ## 10. Cozy Design System and Native UI (`sye-ui`)
@@ -319,17 +325,18 @@ Status banners and destructive buttons pair `warning-muted` / `error-muted` fill
 - On Windows and Linux, the Settings window reserves reactive top-right clearance for native window controls.
 - The Settings window focuses itself on launch to appear in front of the active application.
 - The Settings window opens directly in the saved `Config.theme` mode with zero flash.
-- The Floating Sage Sidebar has a matching `1px` border and switches between `Timing`, `Policies`, `Exercises`, and `About & Support`.
+- The Floating Sage Sidebar has a matching `1px` border and switches between `Timing`, `Policies`, `Exercises`, `Insights`, and `About & Support`.
 - Switching Settings tabs resets the Form Card scroll offset to the top.
 - When `strict_break` is `true`, the `Policies` screen sets `limit_consecutive_skips.enabled` to `false` and disables `Limit consecutive skips` and `Max consecutive skips`.
 - When `strict_break` is `true`, the `Skip Limit` KPI card shows `Strict`.
-- The fixed page header shows the active screen title (`Timing`, `Policies`, `Exercises`, or `About & Support`) with the animated highlighter bar on the left, a live daemon countdown badge, a Cozy language toggle pill (`Auto`/`Tự động`, `EN`, `VI` with globe SVG icon), and the Cozy theme toggle pill (`Theme: System`, `Theme: Light`, `Theme: Dark` with vector SVG icon) on the right, and four Pastel KPI summary cards below.
+- The fixed page header shows the active screen title (`Timing`, `Policies`, `Exercises`, `Insights`, or `About & Support`) with the animated highlighter bar on the left, a live daemon countdown badge, a Cozy language toggle pill (`Auto`/`Tự động`, `EN`, `VI` with globe SVG icon), and the Cozy theme toggle pill (`Theme: System`, `Theme: Light`, `Theme: Dark` with vector SVG icon) on the right, and four Pastel KPI summary cards below.
 - The live daemon countdown badge uses Cozy v0.2.0 category badge tokens (`green`, `yellow`, `orange`, `blue`, and `gray`), pairs each scheduler state with a vector SVG icon, separates the status label from the bold tabular-numeral `MM:SS` countdown chip, and exposes `AccessibilityRole::Timer` with a spoken label in whole minutes ("less than a minute" under 1 minute, "Break starting soon" during the pre-break warning), so the label changes at most once per minute.
 - The unified rounded Form Card contains the scrollable form and the clipped sticky toolbar with automatic save status and a `Reset to defaults` button.
 - Every valid change in the Settings window saves `config.toml` immediately. Invalid input shows a validation banner and keeps the last valid `config.toml` on disk. While the Settings window is open, the daemon checks the `config.toml` modification time every second and applies a changed configuration.
 - The `Reset to defaults` button is disabled while the configuration matches `Config::reset_to_default()` and activates with the accent style when any setting differs from default. Pressing `Reset to defaults` restores defaults and saves immediately.
 - The Floating Sage Sidebar shows the installed version (`v<version>`) at the bottom. When a newer stable release is available, the sidebar shows a clickable pill badge with a download icon and `v<latest>`. Clicking the badge opens `About & Support` and starts the platform update action (self-update on writable Linux and Windows installations, or opening the download page on macOS and read-only installations).
 - The About & Support tab shows the **Updates** section above the **Buy Me a Coffee** link and QR code for `https://buymeacoffee.com/bbeeezzzzz`. The **Updates** section provides the `Check automatically` switch (`Config.check_for_updates`), `Check for Updates`, and either `Update & Restart` or a link to `https://tunglt1810.github.io/safe-your-eyes/`.
+- The `Insights` tab sits fourth in `SettingsTab::ALL` without adding KPI cards below the shared header. It shows a two-row summary card (`Today` and `Total eye rest time`), a 7-day completed-breaks bar chart (or an empty-history state when all seven days equal zero), and a local-only privacy note. Its `Clear history` button uses two-step inline confirmation (`Cancel` and `Confirm clear?`) and sends `IpcCommand::ClearInsights` to a running daemon, or writes an empty `InsightsStore` directly to `insights.toml` when the daemon is not running.
 - Headless UI tests validate both screens in CI using `nsh_testing::Headless`.
 
 ### 10.3 Update Detection and Hybrid Updates
@@ -367,8 +374,8 @@ Global options:
 Modes and control flags:
 
 - No control flag: Start the single-instance daemon. When the user omits `--headless` and `--background` and macOS did not launch the process as a Login Item (`keyAELaunchedAsLogInItem`), the daemon opens the Settings window after startup and keeps the system tray active. The daemon reloads `config.toml` when the Settings window saves changes or closes. While the Settings window is closed, the daemon checks `config.toml` every second and applies outside edits. During `PreBreak` or `Break`, the daemon applies outside edits after the break ends. The daemon ignores an invalid `config.toml` and prints one warning to stderr for each change of the file. If a daemon already listens on `--socket` with a different version (or omits `daemon_version`) and is not in `PreBreak` or `Break`, a non-headless launch stops the older daemon cleanly and takes over the socket. A Settings subprocess started by an older daemon triggers this handoff automatically. Otherwise, the CLI sends `IpcCommand::OpenSettings` (unless `--headless` or `--background` is present), prints `Safe Your Eyes is already running` to stdout, and exits with code 0.
-- `--status`: Print human-readable daemon status to stdout and exit with code 0. If no daemon is running, print `Safe Your Eyes is not running` to stderr and exit with code 1.
-- `--status --json`: Print JSON with `state`, `enabled`, `next_break_type`, `next_break_name`, `seconds_until_next_break`, `consecutive_skips`, and optional `daemon_version`.
+- `--status`: Print human-readable daemon status to stdout (appending ` | Today: <N> break(s) (<today_dur>) | Total rest: <total_dur>` when `insights` is present) and exit with code 0. If no daemon is running, print `Safe Your Eyes is not running` to stderr and exit with code 1.
+- `--status --json`: Print JSON with `state`, `enabled`, `next_break_type`, `next_break_name`, `seconds_until_next_break`, `consecutive_skips`, optional `daemon_version`, and optional `insights` (`InsightsSummary` with `today_completed`, `today_short_completed`, `today_long_completed`, `today_skipped`, `today_postponed`, `today_rest_secs`, `total_rest_secs`, and `total_completed`).
 - `-e`, `--enable`: Resume the running daemon.
 - `-d`, `--disable [MINUTES]`: Pause the running daemon for `MINUTES`, or until restart if omitted or `0`.
 - `-t`, `--take-break`: Start the next scheduled break immediately.

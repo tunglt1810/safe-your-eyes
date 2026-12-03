@@ -2,6 +2,16 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
+## [0.9.0] - 2026-12-04
+
+### Added
+
+- Offline Daily Insights: record completed, skipped, and postponed breaks locally in `insights.toml` (keeping all `YYYY-MM-DD` entries with no network telemetry), surface today's and cumulative eye rest summaries in `--status` / `--status --json`, and add a Settings **Insights** tab (`Thống kê`) with a 2-row summary, 7-day bar chart, and 2-step inline Clear history confirmation (`IpcCommand::ClearInsights`).
+
+### Fixed
+
+- Core & platform invariants: resolve state-machine and platform invariant counterexamples and add property-based test coverage across `sye-core`, `sye-platform`, and `sye-cli` (#60).
+
 ## [0.8.1] - 2026-12-02
 
 ### Fixed

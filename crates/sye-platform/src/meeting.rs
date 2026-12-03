@@ -1704,6 +1704,12 @@ Source Output #4
 		stream.monitor = "true"
 		application.name = "Plasma Audio Volume"
 		application.process.binary = "plasmashell"
+
+Source Output #5
+	Corked: no
+	Properties:
+		stream.monitor = true
+		application.process.binary = "zoom"
 "#;
         let empty_snap = parse_pactl_source_outputs(only_excluded);
         assert!(!empty_snap.detected);
@@ -1762,6 +1768,12 @@ Sink Input #7
 		media.role = "video"
 		application.name = "VLC"
 		application.process.binary = "vlc"
+
+Sink Input #8
+	Corked: no
+	Properties:
+		media.role = "communication"
+		application.process.binary = "obs"
 "#;
         let music_snap = parse_pactl_sink_inputs(music_only);
         assert!(!music_snap.detected);

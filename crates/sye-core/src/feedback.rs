@@ -97,4 +97,35 @@ mod tests {
             })
         );
     }
+
+    #[test]
+    fn feedback_validity_and_unicode_char_bounds_property() {
+        let samples = [
+            ("", ""),
+            ("   \t\n ", "a@b.c"),
+            ("ok", "a@b.c"),
+            ("  xin chào  ", "  contact@example.com "),
+        ];
+        for (msg, contact) in samples {
+            let built = Feedback::new(msg, contact, "0.8.1", "vi");
+            assert_eq!(built.is_some(), is_valid_feedback(msg, contact));
+            if let Some(fb) = built {
+                assert_eq!(fb.message, msg.trim());
+                let trimmed_contact = contact.trim();
+                if trimmed_contact.is_empty() {
+                    assert_eq!(fb.contact, None);
+                } else {
+                    assert_eq!(fb.contact.as_deref(), Some(trimmed_contact));
+                }
+            }
+        }
+        let max_msg = "ệ".repeat(MAX_FEEDBACK_MESSAGE_CHARS);
+        assert!(Feedback::new(&max_msg, "", "0.8.1", "vi").is_some());
+        let over_msg = "ệ".repeat(MAX_FEEDBACK_MESSAGE_CHARS + 1);
+        assert!(Feedback::new(&over_msg, "", "0.8.1", "vi").is_none());
+        let max_contact = "ộ".repeat(MAX_FEEDBACK_CONTACT_CHARS);
+        assert!(Feedback::new("ok", &max_contact, "0.8.1", "vi").is_some());
+        let over_contact = "ộ".repeat(MAX_FEEDBACK_CONTACT_CHARS + 1);
+        assert!(Feedback::new("ok", &over_contact, "0.8.1", "vi").is_none());
+    }
 }

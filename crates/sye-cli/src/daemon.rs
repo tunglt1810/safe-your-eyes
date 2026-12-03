@@ -1888,4 +1888,102 @@ mod tests {
         drop(worker);
         Ok(())
     }
+
+    #[test]
+    fn daemon_decision_functions_exhaustive_and_boundary_proofs() {
+        // Spec invariants over all 2 * 2 * 2 * 3 = 24 combinations of plan_startup_autostart:
+        // 1) first run registers config_autostart regardless of system_autostart / config_loaded
+        // 2) non-first run with system_autostart adopts OS state even on broken config
+        // 3) non-first run without system_autostart syncs valid config or preserves system on broken config
+        for is_first_run in [false, true] {
+            for config_loaded in [false, true] {
+                for config_autostart in [false, true] {
+                    for system_autostart in [None, Some(false), Some(true)] {
+                        let plan = plan_startup_autostart(
+                            is_first_run,
+                            config_loaded,
+                            config_autostart,
+                            system_autostart,
+                        );
+                        assert!(
+                            !is_first_run
+                                || plan
+                                    == StartupAutostartPlan::RegisterAndPersist(config_autostart)
+                        );
+                        if !is_first_run && let Some(sys) = system_autostart {
+                            assert_eq!(plan, StartupAutostartPlan::AdoptSystem(sys));
+                        }
+                        if !is_first_run && system_autostart.is_none() && !config_loaded {
+                            assert_eq!(plan, StartupAutostartPlan::KeepSystem);
+                        }
+                        if !is_first_run && system_autostart.is_none() && config_loaded {
+                            assert_eq!(
+                                plan,
+                                StartupAutostartPlan::SyncFromConfig(config_autostart)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        // Exhaustive over all 7 SchedulerState variants for can_open_settings & should_replace_running_daemon.
+        let all_states = [
+            SchedulerState::Start,
+            SchedulerState::Waiting,
+            SchedulerState::PreBreak,
+            SchedulerState::Break,
+            SchedulerState::Stopped,
+            SchedulerState::Quit,
+            SchedulerState::Resting,
+        ];
+        for state in all_states {
+            let blocked = matches!(state, SchedulerState::PreBreak | SchedulerState::Break);
+            assert_eq!(can_open_settings(state), !blocked);
+
+            let same_ver = sye_core::scheduler::StatusSnapshot {
+                state,
+                enabled: true,
+                next_break_type: None,
+                next_break_name: None,
+                seconds_until_next_break: 0,
+                consecutive_skips: 0,
+                daemon_version: Some(CURRENT_VERSION.to_owned()),
+            };
+            assert!(!should_replace_running_daemon(&same_ver, CURRENT_VERSION));
+
+            let old_ver = sye_core::scheduler::StatusSnapshot {
+                daemon_version: Some("0.0.1".to_owned()),
+                ..same_ver.clone()
+            };
+            assert_eq!(
+                should_replace_running_daemon(&old_ver, CURRENT_VERSION),
+                !blocked
+            );
+
+            let missing_ver = sye_core::scheduler::StatusSnapshot {
+                daemon_version: None,
+                ..same_ver
+            };
+            assert_eq!(
+                should_replace_running_daemon(&missing_ver, CURRENT_VERSION),
+                !blocked
+            );
+        }
+
+        // disable_minutes_to_secs boundary and saturation checks.
+        assert_eq!(disable_minutes_to_secs(None), None);
+        assert_eq!(disable_minutes_to_secs(Some(0)), None);
+        assert_eq!(disable_minutes_to_secs(Some(1)), Some(60));
+        assert_eq!(disable_minutes_to_secs(Some(u64::MAX)), Some(u64::MAX));
+
+        // strip_linux_deleted_exe_suffix idempotence.
+        let deleted = std::path::PathBuf::from("/usr/bin/safe-your-eyes (deleted)");
+        let stripped = strip_linux_deleted_exe_suffix(deleted);
+        assert_eq!(
+            stripped,
+            std::path::PathBuf::from("/usr/bin/safe-your-eyes")
+        );
+        assert_eq!(strip_linux_deleted_exe_suffix(stripped.clone()), stripped);
+    }
 }

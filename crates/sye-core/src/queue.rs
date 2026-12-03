@@ -90,11 +90,8 @@ impl BreakQueue {
         }
         if !self.long_breaks.is_empty() {
             self.long_index = long_index % self.long_breaks.len();
-            if let Some(rem) = long_remaining_secs
-                && rem > 0
-            {
-                self.long_remaining_secs = rem;
-            }
+            self.long_remaining_secs =
+                long_remaining_secs.unwrap_or(self.long_breaks[self.long_index].interval_secs);
         }
         self.manual_short_override = false;
         self.current = self.select_next();
@@ -561,6 +558,258 @@ mod tests {
             queue.advance();
         }
         assert_eq!(queue.current().spec.break_type, BreakType::Long);
+        Ok(())
+    }
+
+    #[test]
+    fn restore_progress_preserves_zero_long_remaining_after_skip_long_break()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = Config {
+            random_order: false,
+            short_break_interval_secs: 600,
+            short_breaks: vec![BreakSpec::new("S0")],
+            long_breaks: vec![
+                BreakSpec {
+                    name: "L0".to_owned(),
+                    interval_secs: Some(1000),
+                    duration_secs: None,
+                },
+                BreakSpec {
+                    name: "L1".to_owned(),
+                    interval_secs: Some(500),
+                    duration_secs: None,
+                },
+            ],
+            ..Config::default()
+        };
+        let Some(mut queue) = BreakQueue::from_config(&cfg, 1) else {
+            return Err("expected queue".into());
+        };
+        assert!(queue.select_manual(Some(BreakType::Long)).is_some());
+        queue.skip_long_break();
+        queue.advance();
+        assert_eq!(queue.long_remaining_secs(), Some(0));
+
+        let short_idx = queue.persisted_short_index();
+        let long_idx = queue.persisted_long_index();
+        let expected = queue.current().clone();
+
+        let Some(mut restored) = BreakQueue::from_config(&cfg, 1) else {
+            return Err("expected queue".into());
+        };
+        restored.restore_progress(short_idx, long_idx, Some(0));
+        assert_eq!(restored.long_remaining_secs(), Some(0));
+        assert_eq!(restored.current(), &expected);
+        Ok(())
+    }
+
+    #[test]
+    fn restore_progress_none_uses_target_long_index_interval_override()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = Config {
+            random_order: false,
+            short_breaks: Vec::new(),
+            long_breaks: vec![
+                BreakSpec {
+                    name: "L0".to_owned(),
+                    interval_secs: Some(1000),
+                    duration_secs: None,
+                },
+                BreakSpec {
+                    name: "L1".to_owned(),
+                    interval_secs: Some(2500),
+                    duration_secs: None,
+                },
+            ],
+            ..Config::default()
+        };
+        let Some(mut restored) = BreakQueue::from_config(&cfg, 1) else {
+            return Err("expected queue".into());
+        };
+        restored.restore_progress(0, 1, None);
+        assert_eq!(restored.long_remaining_secs(), Some(2500));
+        assert_eq!(restored.current().spec.name, "L1");
+        assert_eq!(restored.current().wait_secs, 2500);
+        Ok(())
+    }
+
+    #[test]
+    fn restore_progress_clears_manual_short_override() -> Result<(), Box<dyn std::error::Error>> {
+        let cfg = Config {
+            random_order: false,
+            short_break_interval_secs: 300,
+            long_break_interval_secs: 900,
+            short_breaks: vec![BreakSpec::new("S0")],
+            long_breaks: vec![BreakSpec::new("L0")],
+            ..Config::default()
+        };
+        let Some(mut queue) = BreakQueue::from_config(&cfg, 1) else {
+            return Err("expected queue".into());
+        };
+        // Advance past 2 shorts so Long is staged, then trigger manual Short override.
+        queue.advance();
+        queue.advance();
+        assert_eq!(queue.current().spec.break_type, BreakType::Long);
+        assert!(queue.select_manual(Some(BreakType::Short)).is_some());
+
+        // Restoring progress must clear manual_short_override so the next advance deducts wait_secs.
+        queue.restore_progress(0, 0, Some(900));
+        assert_eq!(queue.current().spec.break_type, BreakType::Short);
+        queue.advance();
+        assert_eq!(queue.long_remaining_secs(), Some(600));
+        Ok(())
+    }
+
+    #[test]
+    fn queue_invariants_and_session_round_trip_across_random_configs()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for seed in 1u64..=100 {
+            let mut rng = SplitMix64::new(seed ^ 0x9E37_79B9_7F4A_7C15);
+            let random_order = rng.next_u64().is_multiple_of(2);
+            let short_count = usize::try_from(rng.next_u64() % 5).unwrap_or(0);
+            let long_count = usize::try_from(rng.next_u64() % 4).unwrap_or(0);
+            let short_interval = 10 + (rng.next_u64() % 100);
+            let long_interval = short_interval * (1 + (rng.next_u64() % 5));
+
+            let short_breaks: Vec<BreakSpec> = (0..short_count)
+                .map(|i| BreakSpec {
+                    name: format!("S{i}"),
+                    interval_secs: if rng.next_u64().is_multiple_of(3) {
+                        Some(5 + (rng.next_u64() % 60))
+                    } else {
+                        None
+                    },
+                    duration_secs: None,
+                })
+                .collect();
+            let long_breaks: Vec<BreakSpec> = (0..long_count)
+                .map(|i| BreakSpec {
+                    name: format!("L{i}"),
+                    interval_secs: if rng.next_u64().is_multiple_of(3) {
+                        Some(10 + (rng.next_u64() % 200))
+                    } else {
+                        None
+                    },
+                    duration_secs: None,
+                })
+                .collect();
+
+            let cfg = Config {
+                random_order,
+                short_break_interval_secs: short_interval,
+                long_break_interval_secs: long_interval,
+                short_breaks,
+                long_breaks,
+                ..Config::default()
+            };
+
+            let opt_queue = BreakQueue::from_config(&cfg, seed);
+            assert_eq!(opt_queue.is_some(), short_count > 0 || long_count > 0);
+            let Some(mut queue) = opt_queue else {
+                continue;
+            };
+
+            let mut has_override = false;
+            for _ in 0..60 {
+                // INV-Q1: Positive wait & duration, non-empty name.
+                assert!(queue.current().wait_secs >= 1);
+                assert!(queue.current().spec.duration_secs >= 1);
+                assert!(!queue.current().spec.name.is_empty());
+
+                // INV-Q2: index bounds and long_remaining_secs presence.
+                assert_eq!(queue.long_remaining_secs().is_some(), long_count > 0);
+                if short_count > 0 {
+                    assert!(queue.persisted_short_index() < short_count);
+                }
+                if long_count > 0 {
+                    assert!(queue.persisted_long_index() < long_count);
+                }
+
+                // INV-Q3: Deterministic sequential round-trip via persisted indices (outside transient overrides).
+                if !random_order && !has_override {
+                    let s_idx = queue.persisted_short_index();
+                    let l_idx = queue.persisted_long_index();
+                    let rem = queue.long_remaining_secs();
+                    let expected = queue.current().clone();
+                    let Some(mut restored) = BreakQueue::from_config(&cfg, seed) else {
+                        return Err("expected queue on restore".into());
+                    };
+                    restored.restore_progress(s_idx, l_idx, rem);
+                    assert_eq!(restored.current(), &expected);
+                    assert_eq!(restored.long_remaining_secs(), rem);
+                }
+
+                match rng.next_u64() % 10 {
+                    0 => {
+                        let kind = match rng.next_u64() % 3 {
+                            0 => None,
+                            1 => Some(BreakType::Short),
+                            _ => Some(BreakType::Long),
+                        };
+                        let res = queue.select_manual(kind);
+                        let expected_some = match kind {
+                            None => true,
+                            Some(BreakType::Short) => short_count > 0,
+                            Some(BreakType::Long) => long_count > 0,
+                        };
+                        assert_eq!(res.is_some(), expected_some);
+                        if kind.is_some() && res.is_some() {
+                            has_override = true;
+                        }
+                    }
+                    1 => {
+                        queue.skip_long_break();
+                        has_override = true;
+                    }
+                    _ => {
+                        let _ = queue.advance();
+                        has_override = false;
+                    }
+                }
+            }
+        }
+
+        // INV-Q4: permutation coverage per cycle when random_order == true and short-only.
+        let mut names_cfg = Config {
+            random_order: true,
+            long_breaks: Vec::new(),
+            short_breaks: (0..7).map(|i| BreakSpec::new(format!("E{i}"))).collect(),
+            ..Config::default()
+        };
+        for seed in 1u64..=20 {
+            let Some(mut q) = BreakQueue::from_config(&names_cfg, seed) else {
+                return Err("expected queue".into());
+            };
+            for _cycle in 0..3 {
+                let mut seen = HashSet::new();
+                for _ in 0..7 {
+                    seen.insert(q.current().spec.name.clone());
+                    q.advance();
+                }
+                assert_eq!(seen.len(), 7);
+            }
+        }
+
+        // INV-Q4 cadence (k-1):1 when L = k * S and sequential.
+        names_cfg.random_order = false;
+        names_cfg.short_breaks = vec![BreakSpec::new("S")];
+        names_cfg.long_breaks = vec![BreakSpec::new("L")];
+        for k in 2u64..=6 {
+            names_cfg.short_break_interval_secs = 100;
+            names_cfg.long_break_interval_secs = 100 * k;
+            let Some(mut q) = BreakQueue::from_config(&names_cfg, 1) else {
+                return Err("expected cadence queue".into());
+            };
+            for i in 0..(k * 3) {
+                let expected = if (i + 1) % k == 0 {
+                    BreakType::Long
+                } else {
+                    BreakType::Short
+                };
+                assert_eq!(q.current().spec.break_type, expected);
+                q.advance();
+            }
+        }
         Ok(())
     }
 }

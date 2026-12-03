@@ -775,4 +775,94 @@ mod tests {
         assert!(!all_off.needs_query());
         Ok(())
     }
+
+    #[test]
+    fn config_round_trip_v1_migration_idempotence_and_queue_iff_property()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut rng = crate::rng::SplitMix64::new(0xC0FF_EE01);
+        for seed in 1u64..=60 {
+            let short_i = 2 + (rng.next_u64() % 10_000);
+            let short_d = 1 + (rng.next_u64() % 600);
+            let long_i = 1 + (rng.next_u64() % 50_000);
+            let long_d = 1 + (rng.next_u64() % 3_600);
+            let warn = rng.next_u64() % short_i;
+            let theme = match rng.next_u64() % 3 {
+                0 => ThemeMode::System,
+                1 => ThemeMode::Light,
+                _ => ThemeMode::Dark,
+            };
+            let language = match rng.next_u64() % 3 {
+                0 => crate::i18n::LanguageMode::System,
+                1 => crate::i18n::LanguageMode::En,
+                _ => crate::i18n::LanguageMode::Vi,
+            };
+            let n_short = usize::try_from(rng.next_u64() % 4).unwrap_or(0);
+            let n_long = usize::try_from(rng.next_u64() % 3).unwrap_or(0);
+            let cfg = Config {
+                schema_version: CONFIG_SCHEMA_VERSION,
+                theme,
+                language,
+                short_break_interval_secs: short_i,
+                short_break_duration_secs: short_d,
+                long_break_interval_secs: long_i,
+                long_break_duration_secs: long_d,
+                pre_break_warning_secs: warn,
+                strict_break: rng.next_u64().is_multiple_of(2),
+                allow_postpone: rng.next_u64().is_multiple_of(2),
+                postpone_duration_secs: 1 + (rng.next_u64() % 3600),
+                random_order: rng.next_u64().is_multiple_of(2),
+                shortcut_disable_secs: rng.next_u64() % 60,
+                fade_in_ms: rng.next_u64() % 5000,
+                persist_state: rng.next_u64().is_multiple_of(2),
+                autostart: rng.next_u64().is_multiple_of(2),
+                check_for_updates: rng.next_u64().is_multiple_of(2),
+                smart_pause: SmartPauseConfig {
+                    enabled: rng.next_u64().is_multiple_of(2),
+                    idle_threshold_secs: 1 + (rng.next_u64() % 3600),
+                    postpone_if_active: rng.next_u64().is_multiple_of(2),
+                },
+                do_not_disturb: DoNotDisturbConfig {
+                    enabled: rng.next_u64().is_multiple_of(2),
+                    skip_break_windows: vec!["VLC".to_owned()],
+                    take_break_windows: vec!["Terminal".to_owned()],
+                    while_on_battery: rng.next_u64().is_multiple_of(2),
+                    while_gaming: rng.next_u64().is_multiple_of(2),
+                    while_in_meeting: rng.next_u64().is_multiple_of(2),
+                },
+                audible_alert: AudibleAlertConfig {
+                    pre_break: rng.next_u64().is_multiple_of(2),
+                    post_break: rng.next_u64().is_multiple_of(2),
+                    volume: u8::try_from(rng.next_u64() % 101).unwrap_or(100),
+                },
+                limit_consecutive_skips: SkipLimitConfig {
+                    enabled: rng.next_u64().is_multiple_of(2),
+                    max_skips: 1 + u32::try_from(rng.next_u64() % 10).unwrap_or(1),
+                },
+                short_breaks: (0..n_short)
+                    .map(|i| BreakSpec::new(format!("Short {seed}-{i}")))
+                    .collect(),
+                long_breaks: (0..n_long)
+                    .map(|i| BreakSpec::new(format!("Long {seed}-{i}")))
+                    .collect(),
+            };
+
+            cfg.validate()?;
+            let encoded = cfg.to_toml_string()?;
+            let decoded = Config::from_toml_str(&encoded)?;
+            assert_eq!(decoded, cfg);
+            assert_eq!(
+                crate::BreakQueue::from_config(&cfg, seed).is_some(),
+                !cfg.short_breaks.is_empty() || !cfg.long_breaks.is_empty()
+            );
+
+            // v1 migration idempotence: migrating once yields v2; re-parsing yields identical Config.
+            let v1_toml = encoded.replace("schema_version = 2", "schema_version = 1");
+            let migrated = Config::from_toml_str(&v1_toml)?;
+            assert_eq!(migrated.schema_version, 2);
+            assert!(migrated.allow_postpone);
+            let migrated_twice = Config::from_toml_str(&migrated.to_toml_string()?)?;
+            assert_eq!(migrated_twice, migrated);
+        }
+        Ok(())
+    }
 }

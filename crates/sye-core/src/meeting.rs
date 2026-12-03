@@ -661,4 +661,80 @@ mod tests {
         assert!(!is_meeting_context(&idle_zoom));
         assert!(!is_meeting_context(&DndContext::default()));
     }
+
+    #[test]
+    fn meeting_title_and_helper_invariants() {
+        // Non-browser and non-comm processes must always return false regardless of title.
+        for proc_name in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("code"),
+            Some("notes.exe"),
+            Some("obs64"),
+        ] {
+            for title in [
+                "Meet - abc-defg-hij - Chrome",
+                "Zoom Meeting",
+                "Call with Alice | Microsoft Teams",
+                "Slack | Huddle: #eng",
+            ] {
+                assert!(!is_meeting_window_title(proc_name, title));
+            }
+        }
+
+        // Blank titles always return false even for browsers/comm apps.
+        for proc_name in BROWSER_PROCESSES
+            .iter()
+            .chain(KNOWN_COMMUNICATION_APPS.iter())
+        {
+            for blank in ["", " ", "\t\n"] {
+                assert!(!is_meeting_window_title(Some(proc_name), blank));
+            }
+        }
+
+        // Case, whitespace, and .exe suffix invariance for call helpers and exclusions.
+        for (base, expected_owner, expected_excluded) in [
+            ("cpthost", Some("zoom"), false),
+            ("zoom", None, false),
+            ("obs64", None, true),
+            ("audacity", None, true),
+            ("pipewire", None, true),
+        ] {
+            let mangled = format!("  {}.EXE  ", base.to_uppercase());
+            assert_eq!(call_helper_owner_app(Some(base)), expected_owner);
+            assert_eq!(call_helper_owner_app(Some(&mangled)), expected_owner);
+            assert_eq!(
+                is_active_call_helper_process(Some(base)),
+                expected_owner.is_some()
+            );
+            assert_eq!(
+                is_active_call_helper_process(Some(&mangled)),
+                expected_owner.is_some()
+            );
+            assert_eq!(is_excluded_meeting_process(Some(base)), expected_excluded);
+            assert_eq!(
+                is_excluded_meeting_process(Some(&mangled)),
+                expected_excluded
+            );
+        }
+
+        for (proc_base, lower_title, upper_title) in [
+            (
+                "chrome",
+                "Meet - abc-defg-hij - Google Chrome",
+                "  MEET - abc-defg-hij - GOOGLE CHROME ",
+            ),
+            (
+                "msedge",
+                "Daily Standup | Microsoft Teams - Microsoft Edge",
+                "  DAILY STANDUP | MICROSOFT TEAMS - MICROSOFT EDGE ",
+            ),
+            ("zoom", "Zoom Meeting", "  ZOOM MEETING "),
+        ] {
+            let proc_mangled = format!("  {}.EXE ", proc_base.to_uppercase());
+            assert!(is_meeting_window_title(Some(proc_base), lower_title));
+            assert!(is_meeting_window_title(Some(&proc_mangled), upper_title));
+        }
+    }
 }

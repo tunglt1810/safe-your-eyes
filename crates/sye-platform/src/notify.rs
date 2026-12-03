@@ -105,8 +105,7 @@ const COZY_FAST_DURATION_SECS: f64 = 0.16;
 
 #[cfg(any(windows, test))]
 fn cubic_bezier_y(x1: f64, y1: f64, x2: f64, y2: f64, t: f64) -> f64 {
-    let t = t.clamp(0.0, 1.0);
-    if t <= 0.0 {
+    if t.is_nan() || t <= 0.0 {
         return 0.0;
     }
     if t >= 1.0 {
@@ -815,11 +814,21 @@ pub(crate) fn border_progress_polyline(
     use std::f64::consts::{FRAC_PI_2, PI};
     const ARC_STEPS: usize = 24;
 
-    let remaining = remaining.clamp(0.0, 1.0);
-    if remaining <= 0.0 {
+    if !remaining.is_finite()
+        || remaining <= 0.0
+        || !w.is_finite()
+        || !h.is_finite()
+        || w <= 0.0
+        || h <= 0.0
+    {
         return Vec::new();
     }
-    let r = radius.max(0.0).min(w / 2.0).min(h / 2.0);
+    let remaining = remaining.clamp(0.0, 1.0);
+    let r = if radius.is_finite() {
+        radius.max(0.0).min(w / 2.0).min(h / 2.0)
+    } else {
+        0.0
+    };
     let mut path = vec![(w / 2.0, 0.0), (w - r, 0.0)];
     if r > 0.0 {
         let arc = |cx: f64, cy: f64, start: f64, path: &mut Vec<(f64, f64)>| {
@@ -845,6 +854,9 @@ pub(crate) fn border_progress_polyline(
 
     let seg_len = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
     let total: f64 = path.windows(2).map(|p| seg_len(p[0], p[1])).sum();
+    if !total.is_finite() || total <= 0.0 {
+        return Vec::new();
+    }
     let mut skip = total * (1.0 - remaining);
     let mut out = Vec::new();
     for pair in path.windows(2) {
@@ -5566,5 +5578,190 @@ mod tests {
             select_banner_display(true, || None, || Some("cursor-fallback")),
             Some("cursor-fallback")
         );
+    }
+
+    fn test_next_u64(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    #[test]
+    fn border_progress_polyline_geometry_and_nan_safety_invariants() {
+        // Non-finite and non-positive inputs never produce NaN/panic and return empty safely.
+        for bad in [
+            (0.0, 100.0, 12.0, 0.5),
+            (-10.0, 100.0, 12.0, 0.5),
+            (100.0, f64::NAN, 12.0, 0.5),
+            (100.0, 100.0, 12.0, f64::NAN),
+            (100.0, 100.0, 12.0, 0.0),
+            (100.0, 100.0, 12.0, -0.5),
+            (f64::INFINITY, 100.0, 12.0, 0.5),
+            (f64::MAX, 100.0, 0.0, 1.0),
+            (f64::MAX, 100.0, 0.0, 0.5),
+        ] {
+            assert!(border_progress_polyline(bad.0, bad.1, bad.2, bad.3).is_empty());
+        }
+        let nan_radius = border_progress_polyline(200.0, 80.0, f64::NAN, 0.5);
+        assert!(nan_radius.len() >= 2);
+        assert!(
+            nan_radius
+                .iter()
+                .all(|&(x, y)| x.is_finite() && y.is_finite())
+        );
+
+        // Extreme valid inputs: circle (r == w/2 == h/2), negative/infinite radius -> r=0, remaining > 1.0 -> 1.0.
+        let circle = border_progress_polyline(100.0, 100.0, 50.0, 1.0);
+        assert!(circle.len() >= 2);
+        assert!(
+            circle
+                .iter()
+                .all(|&(x, y)| (0.0..=100.0).contains(&x) && (0.0..=100.0).contains(&y))
+        );
+        let zero_r = border_progress_polyline(200.0, 80.0, 0.0, 0.5);
+        assert_eq!(border_progress_polyline(200.0, 80.0, -5.0, 0.5), zero_r);
+        assert_eq!(
+            border_progress_polyline(200.0, 80.0, f64::INFINITY, 0.5),
+            zero_r
+        );
+        assert_eq!(
+            border_progress_polyline(200.0, 80.0, 12.0, 1.5),
+            border_progress_polyline(200.0, 80.0, 12.0, 1.0)
+        );
+
+        let mut seed = 0xB04D_E401_u64;
+        for _ in 0..80 {
+            let w = 40.0 + (test_next_u64(&mut seed) % 400) as f64;
+            let h = 30.0 + (test_next_u64(&mut seed) % 200) as f64;
+            let radius = (test_next_u64(&mut seed) % 300) as f64;
+            let remaining = 0.01 + ((test_next_u64(&mut seed) % 100) as f64) / 100.0;
+
+            let full = border_progress_polyline(w, h, radius, 1.0);
+            let pts = border_progress_polyline(w, h, radius, remaining);
+            assert!(pts.len() >= 2);
+            for &(x, y) in &pts {
+                assert!(x.is_finite() && y.is_finite());
+                assert!((-1e-9..=w + 1e-9).contains(&x));
+                assert!((-1e-9..=h + 1e-9).contains(&y));
+            }
+            if let Some(&(end_x, end_y)) = pts.last() {
+                assert!((end_x - w / 2.0).abs() < 1e-6);
+                assert!(end_y.abs() < 1e-6);
+            }
+            let full_len = polyline_length(&full);
+            let part_len = polyline_length(&pts);
+            let expected = full_len * remaining.clamp(0.0, 1.0);
+            assert!((part_len - expected).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn cubic_bezier_and_progress_timeline_monotonic_invariants() {
+        assert_eq!(cubic_bezier_y(0.22, 1.0, 0.36, 1.0, f64::NAN), 0.0);
+        assert_eq!(cubic_bezier_y(0.22, 1.0, 0.36, 1.0, f64::NEG_INFINITY), 0.0);
+        assert_eq!(cubic_bezier_y(0.22, 1.0, 0.36, 1.0, f64::INFINITY), 1.0);
+        assert_eq!(cozy_ease_out_t(0.0), 0.0);
+        assert_eq!(cozy_ease_out_t(1.0), 1.0);
+        assert_eq!(cozy_ease_in_t(0.0), 0.0);
+        assert_eq!(cozy_ease_in_t(1.0), 1.0);
+
+        let mut prev_out = 0.0;
+        let mut prev_in = 0.0;
+        for step in 0..=100 {
+            let t = f64::from(step) / 100.0;
+            let y_out = cozy_ease_out_t(t);
+            let y_in = cozy_ease_in_t(t);
+            assert!((0.0..=1.0).contains(&y_out));
+            assert!((0.0..=1.0).contains(&y_in));
+            assert!(y_out >= prev_out - 1e-12);
+            assert!(y_in >= prev_in - 1e-12);
+            prev_out = y_out;
+            prev_in = y_in;
+        }
+
+        let mut seed = 0xC002_DA7A_u64;
+        for _ in 0..60 {
+            let total = test_next_u64(&mut seed) % 120;
+            let rem = test_next_u64(&mut seed) % 150;
+            let cd = PreBreakCountdown {
+                remaining_secs: rem,
+                total_secs: total,
+            };
+            let r = cd.progress_ratio();
+            assert!((0.0..=1.0).contains(&r));
+            assert!((0..=100).contains(&cd.progress_percent()));
+
+            let t0 = Instant::now();
+            let tl = ProgressTimeline::start(t0, cd);
+            let mut prev = tl.ratio_at(t0);
+            for ms in [0, 50, 200, 1000, 5000, 200_000] {
+                let cur = tl.ratio_at(t0 + std::time::Duration::from_millis(ms));
+                assert!((0.0..=r + 1e-12).contains(&cur));
+                assert!(cur <= prev + 1e-12);
+                prev = cur;
+            }
+        }
+    }
+
+    #[test]
+    fn macos_banner_origin_stays_clamped_inside_visible_frame() {
+        let mut seed = 0xA997_E210_u64;
+        for _ in 0..80 {
+            let sx = ((test_next_u64(&mut seed) % 2000) as f64) - 500.0;
+            let sy = ((test_next_u64(&mut seed) % 1000) as f64) - 200.0;
+            let sw = 500.0 + (test_next_u64(&mut seed) % 2000) as f64;
+            let sh = 300.0 + (test_next_u64(&mut seed) % 1200) as f64;
+            let dock_left = (test_next_u64(&mut seed) % 160) as f64;
+            let dock_right = (test_next_u64(&mut seed) % 160) as f64;
+            let dock_bottom = (test_next_u64(&mut seed) % 120) as f64;
+            let menubar_top = 24.0 + (test_next_u64(&mut seed) % 40) as f64;
+            let screen = crate::tray::ScreenRect {
+                x: sx,
+                y: sy,
+                width: sw,
+                height: sh,
+            };
+            let visible = crate::tray::ScreenRect {
+                x: sx + dock_left,
+                y: sy + dock_bottom,
+                width: (sw - dock_left - dock_right).max(420.0),
+                height: (sh - dock_bottom - menubar_top).max(160.0),
+            };
+            let banner = (380.0, 96.0);
+            let (ox, oy) = compute_macos_banner_origin(screen, visible, banner);
+            assert!(ox >= visible.x + 16.0 - 1e-6);
+            assert!(ox + banner.0 <= visible.x + visible.width - 16.0 + 1e-6);
+            assert!(oy >= visible.y + 16.0 - 1e-6);
+            assert!(oy + banner.1 <= visible.y + visible.height - 16.0 + 1e-6);
+        }
+
+        // Direct clamp boundary test: wide right dock forces left clamp; wide left dock forces right clamp.
+        let screen = crate::tray::ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1000.0,
+            height: 800.0,
+        };
+        let right_dock_visible = crate::tray::ScreenRect {
+            x: 0.0,
+            y: 0.0,
+            width: 450.0,
+            height: 750.0,
+        };
+        let (ox_right_dock, _) =
+            compute_macos_banner_origin(screen, right_dock_visible, (380.0, 96.0));
+        assert!((ox_right_dock - (450.0 - 380.0 - 16.0)).abs() < 1e-6);
+
+        let left_dock_visible = crate::tray::ScreenRect {
+            x: 400.0,
+            y: 0.0,
+            width: 600.0,
+            height: 750.0,
+        };
+        let (ox_left_dock, _) =
+            compute_macos_banner_origin(screen, left_dock_visible, (380.0, 96.0));
+        assert!((ox_left_dock - (400.0 + 16.0)).abs() < 1e-6);
     }
 }

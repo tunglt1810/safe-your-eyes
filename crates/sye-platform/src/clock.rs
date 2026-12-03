@@ -77,8 +77,7 @@ fn utc_today_fallback() -> LocalDate {
 }
 
 fn utc_date_from_unix_secs(secs: u64) -> LocalDate {
-    let days = i64::try_from(secs / 86_400).unwrap_or(i64::MAX);
-    LocalDate::from_days_since_epoch(days)
+    LocalDate::from_unix_secs(i64::try_from(secs).unwrap_or(i64::MAX))
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
@@ -87,6 +86,170 @@ fn try_local_date(year: i32, month: u32, day: u32) -> Option<LocalDate> {
         return None;
     }
     LocalDate::parse_ymd(&format!("{year:04}-{month:02}-{day:02}"))
+}
+
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn read_be_u32(bytes: &[u8], offset: usize) -> Option<usize> {
+    let slice: [u8; 4] = bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?;
+    usize::try_from(u32::from_be_bytes(slice)).ok()
+}
+
+/// Parses a `TZif` (RFC 8536 v1/v2/v3/v4) binary buffer and returns the local UTC offset in seconds.
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn utc_offset_from_tzif(bytes: &[u8], unix_secs: i64) -> Option<i32> {
+    const HEADER_LEN: usize = 44;
+
+    if bytes.get(0..4)? != b"TZif" || bytes.len() < HEADER_LEN {
+        return None;
+    }
+    let v1_version = *bytes.get(4)?;
+    let v1_isut = read_be_u32(bytes, 20)?;
+    let v1_isstd = read_be_u32(bytes, 24)?;
+    let v1_leap = read_be_u32(bytes, 28)?;
+    let v1_timecnt = read_be_u32(bytes, 32)?;
+    let v1_typecnt = read_be_u32(bytes, 36)?;
+    let v1_charcnt = read_be_u32(bytes, 40)?;
+
+    let (data_start, time_size, timecnt, typecnt) = if matches!(v1_version, b'2' | b'3' | b'4') {
+        let v1_body = v1_timecnt
+            .checked_mul(4)?
+            .checked_add(v1_timecnt)?
+            .checked_add(v1_typecnt.checked_mul(6)?)?
+            .checked_add(v1_charcnt)?
+            .checked_add(v1_leap.checked_mul(8)?)?
+            .checked_add(v1_isstd)?
+            .checked_add(v1_isut)?;
+        let v2_hdr = HEADER_LEN.checked_add(v1_body)?;
+        if bytes.get(v2_hdr..v2_hdr.checked_add(4)?)? != b"TZif" {
+            return None;
+        }
+        let v2_timecnt = read_be_u32(bytes, v2_hdr.checked_add(32)?)?;
+        let v2_typecnt = read_be_u32(bytes, v2_hdr.checked_add(36)?)?;
+        (
+            v2_hdr.checked_add(HEADER_LEN)?,
+            8usize,
+            v2_timecnt,
+            v2_typecnt,
+        )
+    } else if v1_version == 0 {
+        (HEADER_LEN, 4usize, v1_timecnt, v1_typecnt)
+    } else {
+        return None;
+    };
+
+    if typecnt == 0 {
+        return None;
+    }
+
+    let times_len = timecnt.checked_mul(time_size)?;
+    let types_start = data_start.checked_add(times_len)?;
+    let ttinfo_start = types_start.checked_add(timecnt)?;
+    let ttinfo_end = ttinfo_start.checked_add(typecnt.checked_mul(6)?)?;
+    if bytes.len() < ttinfo_end {
+        return None;
+    }
+
+    let mut applied_before = 0usize;
+    for i in 0..timecnt {
+        let pos = data_start.checked_add(i.checked_mul(time_size)?)?;
+        let transition = if time_size == 8 {
+            let arr: [u8; 8] = bytes.get(pos..pos.checked_add(8)?)?.try_into().ok()?;
+            i64::from_be_bytes(arr)
+        } else {
+            let arr: [u8; 4] = bytes.get(pos..pos.checked_add(4)?)?.try_into().ok()?;
+            i64::from(i32::from_be_bytes(arr))
+        };
+        if transition <= unix_secs {
+            applied_before = i + 1;
+        } else {
+            break;
+        }
+    }
+
+    let type_idx = if applied_before == 0 {
+        0usize
+    } else {
+        usize::from(*bytes.get(types_start.checked_add(applied_before - 1)?)?)
+    };
+    if type_idx >= typecnt {
+        return None;
+    }
+    let info_pos = ttinfo_start.checked_add(type_idx.checked_mul(6)?)?;
+    let off_bytes: [u8; 4] = bytes
+        .get(info_pos..info_pos.checked_add(4)?)?
+        .try_into()
+        .ok()?;
+    Some(i32::from_be_bytes(off_bytes))
+}
+
+/// Parses fixed-offset POSIX `TZ` strings without DST rules (e.g. `UTC`, `<+07>-7`, `ICT-7`).
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+fn parse_simple_posix_tz_offset(spec: &str) -> Option<i32> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.contains(',') {
+        return None;
+    }
+    let rest = if let Some(after_open) = trimmed.strip_prefix('<') {
+        let (_, after_close) = after_open.split_once('>')?;
+        after_close
+    } else {
+        let abbr_len = trimmed.bytes().take_while(u8::is_ascii_alphabetic).count();
+        if abbr_len < 3 {
+            return None;
+        }
+        &trimmed[abbr_len..]
+    };
+    if rest.is_empty() {
+        return Some(0);
+    }
+    if rest.bytes().any(|b| b.is_ascii_alphabetic()) {
+        return None;
+    }
+
+    // POSIX sign is inverted from ISO: `UTC-7` means 7 hours east of UTC (+25200s).
+    let (sign, digits) = if let Some(r) = rest.strip_prefix('+') {
+        (-1_i32, r)
+    } else if let Some(r) = rest.strip_prefix('-') {
+        (1_i32, r)
+    } else {
+        (-1_i32, rest)
+    };
+
+    let mut parts = digits.split(':');
+    let h: i32 = parts.next()?.parse().ok()?;
+    let m: i32 = parts.next().map_or(Ok(0), str::parse).ok()?;
+    let s: i32 = parts.next().map_or(Ok(0), str::parse).ok()?;
+    if parts.next().is_some()
+        || !(0..=167).contains(&h)
+        || !(0..=59).contains(&m)
+        || !(0..=59).contains(&s)
+    {
+        return None;
+    }
+    let total = h.checked_mul(3600)?.checked_add(m * 60 + s)?;
+    Some(sign * total)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn local_date_from_tzif_path(path: &std::path::Path, unix_secs: i64) -> Option<LocalDate> {
+    let bytes = std::fs::read(path).ok()?;
+    let offset = utc_offset_from_tzif(&bytes, unix_secs)?;
+    Some(LocalDate::from_unix_secs(
+        unix_secs.saturating_add(i64::from(offset)),
+    ))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn local_date_via_date_cmd() -> Option<LocalDate> {
+    let output = std::process::Command::new("date")
+        .arg("+%Y-%m-%d")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = std::str::from_utf8(&output.stdout).ok()?.trim();
+    LocalDate::parse_ymd(stdout)
 }
 
 #[cfg(target_os = "macos")]
@@ -130,15 +293,40 @@ fn try_os_local_today() -> Option<LocalDate> {
 
 #[cfg(all(unix, not(target_os = "macos")))]
 fn try_os_local_today() -> Option<LocalDate> {
-    let output = std::process::Command::new("date")
-        .arg("+%Y-%m-%d")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    let unix_secs_u64 = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let unix_secs = i64::try_from(unix_secs_u64).ok()?;
+
+    if let Ok(tz) = std::env::var("TZ") {
+        let trimmed = tz.trim();
+        if !trimmed.is_empty() {
+            if let Some(path_str) = trimmed
+                .strip_prefix(':')
+                .or_else(|| trimmed.starts_with('/').then_some(trimmed))
+            {
+                return local_date_from_tzif_path(std::path::Path::new(path_str), unix_secs)
+                    .or_else(local_date_via_date_cmd);
+            }
+            let rel = std::path::Path::new(trimmed);
+            if rel
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                let zone_path = std::path::Path::new("/usr/share/zoneinfo").join(rel);
+                if let Some(date) = local_date_from_tzif_path(&zone_path, unix_secs) {
+                    return Some(date);
+                }
+            }
+            if let Some(offset) = parse_simple_posix_tz_offset(trimmed) {
+                return Some(LocalDate::from_unix_secs(
+                    unix_secs.saturating_add(i64::from(offset)),
+                ));
+            }
+            return local_date_via_date_cmd();
+        }
     }
-    let stdout = std::str::from_utf8(&output.stdout).ok()?.trim();
-    LocalDate::parse_ymd(stdout)
+
+    local_date_from_tzif_path(std::path::Path::new("/etc/localtime"), unix_secs)
+        .or_else(local_date_via_date_cmd)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
@@ -234,5 +422,101 @@ mod tests {
                 day: 2,
             }
         );
+    }
+
+    fn build_test_tzif_v2(transitions: &[(i64, u8)], offsets_secs: &[i32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        // Minimal v1 header + empty v1 body (just marker `2` and zero counts).
+        out.extend_from_slice(b"TZif2");
+        out.resize(44, 0);
+
+        // v2 header at offset 44.
+        out.extend_from_slice(b"TZif2");
+        out.extend_from_slice(&[0u8; 15]);
+        out.extend_from_slice(&0u32.to_be_bytes()); // ttisutcnt
+        out.extend_from_slice(&0u32.to_be_bytes()); // ttisstdcnt
+        out.extend_from_slice(&0u32.to_be_bytes()); // leapcnt
+        out.extend_from_slice(&(transitions.len() as u32).to_be_bytes()); // timecnt
+        out.extend_from_slice(&(offsets_secs.len() as u32).to_be_bytes()); // typecnt
+        out.extend_from_slice(&0u32.to_be_bytes()); // charcnt
+
+        for &(ts, _) in transitions {
+            out.extend_from_slice(&ts.to_be_bytes());
+        }
+        for &(_, ty) in transitions {
+            out.push(ty);
+        }
+        for &off in offsets_secs {
+            out.extend_from_slice(&off.to_be_bytes());
+            out.push(0); // isdst
+            out.push(0); // idx
+        }
+        out
+    }
+
+    #[test]
+    fn tzif_v2_parser_resolves_transitions_and_rejects_malformed() {
+        // Transition at 2026-12-03 17:00:00 UTC:
+        // before: UTC+0, from 17:00 UTC onward: UTC+7 (+25200s) -> already 2026-12-04 locally.
+        let t_1700_utc = 1_796_317_200_i64;
+        let bytes = build_test_tzif_v2(&[(t_1700_utc, 1)], &[0, 25_200]);
+
+        assert_eq!(utc_offset_from_tzif(&bytes, t_1700_utc - 1), Some(0));
+        assert_eq!(utc_offset_from_tzif(&bytes, t_1700_utc), Some(25_200));
+
+        let local_before = LocalDate::from_unix_secs(t_1700_utc - 1);
+        let local_after = LocalDate::from_unix_secs(t_1700_utc + 25_200);
+        assert_eq!(
+            local_before,
+            LocalDate {
+                year: 2026,
+                month: 12,
+                day: 3,
+            }
+        );
+        assert_eq!(
+            local_after,
+            LocalDate {
+                year: 2026,
+                month: 12,
+                day: 4,
+            }
+        );
+
+        assert_eq!(utc_offset_from_tzif(b"not-tzif", 0), None);
+        assert_eq!(utc_offset_from_tzif(&bytes[..20], 0), None);
+    }
+
+    #[test]
+    fn simple_posix_tz_offset_parses_fixed_zones_and_rejects_dst_rules() {
+        assert_eq!(parse_simple_posix_tz_offset("UTC"), Some(0));
+        assert_eq!(parse_simple_posix_tz_offset("UTC0"), Some(0));
+        assert_eq!(parse_simple_posix_tz_offset("<+07>-7"), Some(25_200));
+        assert_eq!(parse_simple_posix_tz_offset("ICT-7"), Some(25_200));
+        assert_eq!(parse_simple_posix_tz_offset("EST5"), Some(-18_000));
+        assert_eq!(parse_simple_posix_tz_offset("IST-5:30"), Some(19_800));
+        assert_eq!(parse_simple_posix_tz_offset("EST5EDT,M3.2.0,M11.1.0"), None);
+        assert_eq!(parse_simple_posix_tz_offset(""), None);
+    }
+
+    #[test]
+    fn tzif_against_system_etc_localtime_matches_local_today_when_present() {
+        let Ok(bytes) = std::fs::read("/etc/localtime") else {
+            return;
+        };
+        let before = crate::local_today();
+        let Ok(now_secs) = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        else {
+            return;
+        };
+        let offset = utc_offset_from_tzif(&bytes, now_secs);
+        assert!(offset.is_some());
+        if let Some(off) = offset {
+            let tz_date = LocalDate::from_unix_secs(now_secs.saturating_add(i64::from(off)));
+            let after = crate::local_today();
+            assert!(tz_date == before || tz_date == after);
+        }
     }
 }

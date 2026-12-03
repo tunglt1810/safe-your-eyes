@@ -95,7 +95,7 @@ Module `crates/sye-core/src/insights.rs` giữ nguyên thuộc tính `#[forbid(u
 3. Trong `crates/sye-platform/src/clock.rs`, thêm hàm `pub fn local_today() -> LocalDate`:
    - Trên macOS, gọi `libc::localtime_r` từ thời gian `SystemTime::now()` với chú thích `// SAFETY:` để lấy năm, tháng, ngày địa phương.
    - Trên Windows, gọi Win32 `GetLocalTime` với chú thích `// SAFETY:` đầy đủ theo chuẩn workspace.
-   - Trên Linux và các nền tảng Unix khác, giữ nguyên `#![forbid(unsafe_code)]` của `sye-platform` bằng cách gọi lệnh hệ thống `date +%Y-%m-%d` rồi phân tích bằng `LocalDate::parse_ymd`.
+   - Trên Linux và các nền tảng Unix khác, giữ nguyên `#![forbid(unsafe_code)]` của `sye-platform` bằng cách đọc trực tiếp dữ liệu múi giờ TZif từ biến `TZ` hoặc `/etc/localtime` bằng mã Rust an toàn. Hàm chỉ gọi lệnh `date +%Y-%m-%d` khi biến `TZ` dùng chuỗi POSIX DST phức tạp không có tệp zoneinfo tương ứng.
    - Khi cuộc gọi hệ điều hành thất bại hoặc trả giá trị ngoài biên hợp lệ, rơi về tính ngày UTC từ `SystemTime::now()` bằng `LocalDate::from_days_since_epoch`.
 
 ### 4.4 Tích hợp Daemon và đầu ra CLI (`crates/sye-cli/src/daemon.rs`)
@@ -157,7 +157,7 @@ Tab `Insights` không sử dụng thẻ KPI mới và gồm ba khối xếp dọ
 
 ### 6.1 Biên độ và phục hồi lỗi
 
-1. **Tệp `insights.toml` hỏng hoặc sai phiên bản**: `load_or_default` trả về `InsightsStore::default()` cùng lỗi mô tả để daemon và UI tiếp tục chạy bình thường, không làm sập ứng dụng.
+1. **Tệp `insights.toml` hỏng hoặc sai phiên bản**: `load_or_default` trả về `InsightsStore::default()` cùng lỗi mô tả để daemon và UI tiếp tục chạy bình thường. Khi daemon gặp lỗi cú pháp TOML, daemon sao lưu tệp hiện có sang `insights.toml.bak` trước khi dùng kho mới. Khi gặp `schema_version` không hỗ trợ, daemon giữ trạng thái trong RAM và tạm ngừng ghi đè tệp cho tới khi người dùng nâng cấp hoặc chủ động xóa lịch sử qua `ClearInsights`.
 2. **Qua nửa đêm hoặc đổi múi giờ**: daemon và UI gọi `local_today()` tại thời điểm ghi và thời điểm hiển thị nên qua `00:00` lịch tự sang khóa ngày mới và khung 7 ngày tự trượt đúng.
 3. **Tràn số học**: mọi phép cộng dồn `short_completed`, `long_completed`, `skipped`, `postponed`, `rest_secs` đều dùng `saturating_add`.
 4. **Hàng nghìn ngày dữ liệu**: `InsightsStore.days` lưu mỗi ngày đúng một bản ghi nhỏ (~80 byte TOML), tương đương dưới 30 KB cho một năm sử dụng liên tục nên nạp và tổng hợp tức thì.

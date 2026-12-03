@@ -12,7 +12,7 @@ use sye_core::scheduler::{
 };
 use sye_core::session::SessionState;
 use sye_core::traits::DndQueryOptions;
-use sye_core::{BreakInsightEvent, InsightsStore, LocalDate, Locale};
+use sye_core::{BreakInsightEvent, InsightsError, InsightsStore, LocalDate, Locale};
 #[cfg(not(feature = "msstore"))]
 use sye_core::{
     HOMEBREW_UPGRADE_COMMAND, PUBLIC_DOWNLOAD_URL, UPDATE_CHECK_INTERVAL_SECS,
@@ -57,6 +57,7 @@ struct DaemonHost<'a> {
     insights_file: &'a Path,
     socket_path: &'a Path,
     insights: InsightsStore,
+    insights_persist_enabled: bool,
     event_loop: Option<&'a PlatformEventLoop>,
     notifier: OsNotifier,
     audio: OsAudioPlayer,
@@ -158,6 +159,7 @@ impl DaemonHost<'_> {
                 SchedulerAction::RecordInsight(event) => {
                     record_daemon_insight(
                         &mut self.insights,
+                        self.insights_persist_enabled,
                         self.insights_file,
                         sye_platform::local_today(),
                         event,
@@ -730,10 +732,7 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
     #[cfg(not(feature = "msstore"))]
     let initial_available_update = cached_update.available_update(CURRENT_VERSION);
 
-    let (insights, insights_err) = InsightsStore::load_or_default(&paths.insights_file);
-    if let Some(err) = insights_err {
-        eprintln!("Warning: ignoring unreadable insights file ({err})");
-    }
+    let (insights, insights_persist_enabled) = load_daemon_insights(&paths.insights_file);
 
     let mut host = DaemonHost {
         headless,
@@ -743,6 +742,7 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
         insights_file: &paths.insights_file,
         socket_path: &paths.socket_path,
         insights,
+        insights_persist_enabled,
         event_loop: app_loop.as_ref(),
         notifier,
         audio: OsAudioPlayer::new(),
@@ -1188,9 +1188,11 @@ fn drain_ipc_requests(
                     message: Some("Quitting".to_owned()),
                 }
             }
-            IpcCommand::ClearInsights => {
-                clear_daemon_insights(&mut host.insights, host.insights_file)
-            }
+            IpcCommand::ClearInsights => clear_daemon_insights(
+                &mut host.insights,
+                &mut host.insights_persist_enabled,
+                host.insights_file,
+            ),
         };
 
         if loop_control != LoopControl::Continue {
@@ -1379,25 +1381,67 @@ fn spawn_restarted_daemon(paths: &AppPaths, headless: bool) -> std::io::Result<C
     })
 }
 
+fn load_daemon_insights(path: &Path) -> (InsightsStore, bool) {
+    let (store, err) = InsightsStore::load_or_default(path);
+    match err {
+        None => (store, true),
+        Some(InsightsError::Parse { message }) => {
+            if path.exists() {
+                let mut bak_name = path.as_os_str().to_owned();
+                bak_name.push(".bak");
+                let bak_path = std::path::PathBuf::from(bak_name);
+                match std::fs::copy(path, &bak_path) {
+                    Ok(_) => eprintln!(
+                        "Warning: ignoring corrupted insights file ({message}); backed up to {}",
+                        bak_path.display()
+                    ),
+                    Err(copy_err) => eprintln!(
+                        "Warning: ignoring corrupted insights file ({message}); backup failed ({copy_err})"
+                    ),
+                }
+            }
+            (store, true)
+        }
+        Some(InsightsError::UnsupportedSchemaVersion { found, supported }) => {
+            eprintln!(
+                "Warning: insights file uses unsupported schema_version {found} (supported {supported}); preserving file without overwriting"
+            );
+            (store, false)
+        }
+        Some(other) => {
+            eprintln!("Warning: ignoring unreadable insights file ({other})");
+            (store, true)
+        }
+    }
+}
+
 fn record_daemon_insight(
     store: &mut InsightsStore,
+    persist_enabled: bool,
     path: &Path,
     today: LocalDate,
     event: BreakInsightEvent,
 ) {
     store.record(today, event);
-    if let Err(err) = store.save_to_path(path) {
+    if persist_enabled && let Err(err) = store.save_to_path(path) {
         eprintln!("Warning: failed to persist insights: {err}");
     }
 }
 
-fn clear_daemon_insights(store: &mut InsightsStore, path: &Path) -> IpcResponse {
+fn clear_daemon_insights(
+    store: &mut InsightsStore,
+    persist_enabled: &mut bool,
+    path: &Path,
+) -> IpcResponse {
     let backup = store.clone();
     store.clear();
     match store.save_to_path(path) {
-        Ok(()) => IpcResponse::Ok {
-            message: Some("Insights cleared".to_owned()),
-        },
+        Ok(()) => {
+            *persist_enabled = true;
+            IpcResponse::Ok {
+                message: Some("Insights cleared".to_owned()),
+            }
+        }
         Err(err) => {
             *store = backup;
             IpcResponse::Error {
@@ -2236,9 +2280,11 @@ mod tests {
         let mut store = sye_core::InsightsStore::default();
         store.record(date, event);
         store.save_to_path(&insights_file)?;
+        let mut persist_enabled = false;
 
-        let ok_resp = clear_daemon_insights(&mut store, &insights_file);
+        let ok_resp = clear_daemon_insights(&mut store, &mut persist_enabled, &insights_file);
         assert!(matches!(ok_resp, IpcResponse::Ok { .. }));
+        assert!(persist_enabled);
         assert!(store.days.is_empty());
         let (reloaded, err) = sye_core::InsightsStore::load_or_default(&insights_file);
         assert_eq!(err, None);
@@ -2249,8 +2295,10 @@ mod tests {
         let expected_before = rollback_store.clone();
         let blocked_dir = dir.path().join("blocked-insights");
         std::fs::create_dir_all(&blocked_dir)?;
+        let mut blocked_persist = true;
 
-        let err_resp = clear_daemon_insights(&mut rollback_store, &blocked_dir);
+        let err_resp =
+            clear_daemon_insights(&mut rollback_store, &mut blocked_persist, &blocked_dir);
         assert!(matches!(
             err_resp,
             IpcResponse::Error {
@@ -2276,6 +2324,7 @@ mod tests {
 
         record_daemon_insight(
             &mut store,
+            true,
             &insights_file,
             date,
             sye_core::BreakInsightEvent {
@@ -2286,6 +2335,7 @@ mod tests {
         );
         record_daemon_insight(
             &mut store,
+            true,
             &insights_file,
             date,
             sye_core::BreakInsightEvent {
@@ -2304,6 +2354,124 @@ mod tests {
         let (reloaded, err) = sye_core::InsightsStore::load_or_default(&insights_file);
         assert_eq!(err, None);
         assert_eq!(reloaded, store);
+        Ok(())
+    }
+
+    #[test]
+    fn load_daemon_insights_backs_up_corrupt_file_and_protects_future_schema()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = WorkerTestDir::new("load-guard")?;
+        let corrupt_file = dir.path().join("corrupt.toml");
+        let corrupt_raw = "schema_version = \"broken\"\n";
+        std::fs::write(&corrupt_file, corrupt_raw)?;
+
+        let (corrupt_store, corrupt_persist) = load_daemon_insights(&corrupt_file);
+        assert!(corrupt_persist);
+        assert!(corrupt_store.days.is_empty());
+        let bak_file = dir.path().join("corrupt.toml.bak");
+        assert_eq!(std::fs::read_to_string(&bak_file)?, corrupt_raw);
+
+        let future_file = dir.path().join("future.toml");
+        let future_raw = "schema_version = 99\nfuture_field = true\n";
+        std::fs::write(&future_file, future_raw)?;
+
+        let (mut future_store, mut future_persist) = load_daemon_insights(&future_file);
+        assert!(!future_persist);
+        assert!(future_store.days.is_empty());
+
+        record_daemon_insight(
+            &mut future_store,
+            future_persist,
+            &future_file,
+            sye_core::LocalDate {
+                year: 2026,
+                month: 12,
+                day: 3,
+            },
+            sye_core::BreakInsightEvent {
+                break_type: BreakType::Short,
+                outcome: sye_core::InsightOutcome::Completed,
+                rest_secs: 15,
+            },
+        );
+        assert_eq!(
+            future_store
+                .summary(sye_core::LocalDate {
+                    year: 2026,
+                    month: 12,
+                    day: 3,
+                })
+                .today_completed,
+            1
+        );
+        assert_eq!(std::fs::read_to_string(&future_file)?, future_raw);
+
+        let resp = clear_daemon_insights(&mut future_store, &mut future_persist, &future_file);
+        assert!(matches!(resp, IpcResponse::Ok { .. }));
+        assert!(future_persist);
+        let (reset_store, err) = sye_core::InsightsStore::load_or_default(&future_file);
+        assert_eq!(err, None);
+        assert_eq!(reset_store, sye_core::InsightsStore::default());
+        Ok(())
+    }
+
+    #[test]
+    fn clear_insights_ipc_round_trip_success_and_error_does_not_overwrite()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = WorkerTestDir::new("ci-ipc")?;
+        let insights_file = dir.path().join("insights.toml");
+        let date = sye_core::LocalDate {
+            year: 2026,
+            month: 12,
+            day: 3,
+        };
+        let mut original = sye_core::InsightsStore::default();
+        original.record(
+            date,
+            sye_core::BreakInsightEvent {
+                break_type: BreakType::Short,
+                outcome: sye_core::InsightOutcome::Completed,
+                rest_secs: 25,
+            },
+        );
+        original.save_to_path(&insights_file)?;
+
+        let err_sock = dir.path().join("err.sock");
+        let err_server = IpcServer::bind(&err_sock)?;
+        let err_handle = std::thread::spawn(move || {
+            let _ = err_server.accept_once(Duration::from_secs(2), |cmd| match cmd {
+                IpcCommand::ClearInsights => IpcResponse::Error {
+                    code: IpcErrorCode::InternalError,
+                    message: "simulated write failure".to_owned(),
+                },
+                _ => IpcResponse::Ok { message: None },
+            });
+        });
+
+        let err_res = clear_insights(&err_sock, &insights_file);
+        assert_eq!(err_res, Err("simulated write failure".to_owned()));
+        let _ = err_handle.join();
+        assert_eq!(
+            sye_core::InsightsStore::load_or_default(&insights_file).0,
+            original
+        );
+
+        let ok_sock = dir.path().join("ok.sock");
+        let ok_server = IpcServer::bind(&ok_sock)?;
+        let ok_handle = std::thread::spawn(move || {
+            let _ = ok_server.accept_once(Duration::from_secs(2), |cmd| match cmd {
+                IpcCommand::ClearInsights => IpcResponse::Ok {
+                    message: Some("Insights cleared".to_owned()),
+                },
+                _ => IpcResponse::Error {
+                    code: IpcErrorCode::InvalidRequest,
+                    message: "unexpected".to_owned(),
+                },
+            });
+        });
+
+        clear_insights(&ok_sock, &insights_file)?;
+        let _ = ok_handle.join();
         Ok(())
     }
 }

@@ -211,7 +211,7 @@ The Settings window shows `ConfigError` messages in the active `Locale`.
 When `persist_state` is `true`, the daemon writes `SessionState` to `session.toml` using `BreakQueue::persisted_short_index()` and `BreakQueue::persisted_long_index()` so restarts resume at the staged break.
 The daemon records completed, skipped, and postponed breaks in `insights.toml` (`InsightsStore` with `INSIGHTS_SCHEMA_VERSION = 1`) in the same directory as `session.toml` and `update.toml`.
 `InsightsStore` keeps all `YYYY-MM-DD` local-date entries without a 90-day retention cap and sends no data over the network.
-When `insights.toml` is missing, unreadable, or has an unsupported `schema_version`, `InsightsStore::load_or_default` returns an empty store so the daemon keeps running.
+When `insights.toml` is missing or unreadable, `InsightsStore::load_or_default` returns an empty store so the daemon keeps running. When `insights.toml` has a TOML syntax error, the daemon copies it to `insights.toml.bak` before persisting new records. When `insights.toml` has an unsupported `schema_version`, the daemon skips disk writes to preserve the file until the user upgrades or clears insights.
 `Config.autostart` defaults to `true`.
 On the first non-headless launch (when `config.toml` does not exist yet), the daemon registers the login item with `sync_system_autostart` and saves the initial `config.toml` so later launches keep respecting operating system startup changes.
 When `autostart` is `true`, `sye-platform` registers a per-user operating system login item:

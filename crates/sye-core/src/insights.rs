@@ -83,6 +83,12 @@ impl LocalDate {
         }
     }
 
+    /// Converts signed Unix epoch seconds to a UTC `LocalDate`.
+    #[must_use]
+    pub const fn from_unix_secs(secs: i64) -> Self {
+        Self::from_days_since_epoch(secs.div_euclid(86_400))
+    }
+
     /// Returns the date offset by `delta` days using saturating arithmetic.
     #[must_use]
     pub const fn add_days(&self, delta: i64) -> Self {
@@ -418,6 +424,24 @@ mod tests {
         };
         assert_eq!(epoch.to_days_since_epoch(), 0);
         assert_eq!(LocalDate::from_days_since_epoch(0), epoch);
+        assert_eq!(
+            LocalDate::from_unix_secs(-1),
+            LocalDate {
+                year: 1969,
+                month: 12,
+                day: 31
+            }
+        );
+        assert_eq!(LocalDate::from_unix_secs(0), epoch);
+        assert_eq!(LocalDate::from_unix_secs(86_399), epoch);
+        assert_eq!(
+            LocalDate::from_unix_secs(86_400),
+            LocalDate {
+                year: 1970,
+                month: 1,
+                day: 2,
+            }
+        );
         assert_eq!(epoch.weekday(), 3); // Thursday
 
         let pre_epoch = LocalDate {

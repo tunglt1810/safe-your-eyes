@@ -2232,15 +2232,20 @@ fn build_settings_view_inner(
             while let Ok(snap) = rx.try_recv() {
                 latest = Some(snap);
             }
-            if let Some(next) = latest
-                && live_status.get_untracked() != next
-            {
-                let prev_insights = live_status
-                    .with_untracked(|s| s.as_ref().and_then(|snap| snap.insights.clone()));
-                let next_insights = next.as_ref().and_then(|snap| snap.insights.clone());
-                live_status.set(next);
-                if next_insights.is_some() && next_insights != prev_insights {
-                    poll_insights_ui.reload_data();
+            if let Some(next) = latest {
+                let mut reloaded = false;
+                if live_status.get_untracked() != next {
+                    let prev_insights = live_status
+                        .with_untracked(|s| s.as_ref().and_then(|snap| snap.insights.clone()));
+                    let next_insights = next.as_ref().and_then(|snap| snap.insights.clone());
+                    live_status.set(next);
+                    if next_insights.is_some() && next_insights != prev_insights {
+                        poll_insights_ui.reload_data();
+                        reloaded = true;
+                    }
+                }
+                if !reloaded {
+                    poll_insights_ui.refresh_if_date_changed();
                 }
             }
         });

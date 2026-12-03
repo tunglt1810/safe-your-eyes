@@ -8,15 +8,14 @@ use sye_core::{DailyBarPoint, InsightsStore, InsightsSummary, LocalDate, Locale}
 use crate::i18n::ui_text;
 use crate::theme::{colors, kpi, radii};
 use crate::ui::{
-    destructive_button, destructive_button_with_disabled, secondary_button, section_divider,
-    stagger_item,
+    compact_secondary_button, destructive_button, destructive_button_with_disabled,
+    section_divider, stagger_item,
 };
 
 const BAR_MAX_HEIGHT_PX: f32 = 96.0;
 const BAR_MIN_NONZERO_HEIGHT_PX: f32 = 8.0;
 const BAR_EMPTY_HEIGHT_PX: f32 = 4.0;
 const BAR_WIDTH_PX: f32 = 28.0;
-const SECS_PER_DAY: i64 = 86_400;
 
 /// Callback invoked when the user confirms clearing all locally stored insights.
 pub type ClearInsightsCallback = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
@@ -71,6 +70,13 @@ impl InsightsUiState {
         }
     }
 
+    pub(crate) fn refresh_if_date_changed(&self) {
+        let now = resolve_today(self.local_today.as_ref());
+        if now != self.today.get_untracked() {
+            self.reload_data();
+        }
+    }
+
     pub(crate) fn on_tab_activated(&self) {
         self.reload_data();
         self.confirming_clear.set(false);
@@ -122,7 +128,7 @@ fn utc_today() -> LocalDate {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0_i64, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
-    LocalDate::from_days_since_epoch(secs.div_euclid(SECS_PER_DAY))
+    LocalDate::from_unix_secs(secs)
 }
 
 /// Formats today's rest duration for the Settings `Insights` summary row.
@@ -197,12 +203,16 @@ fn format_today_summary(summary: &InsightsSummary, locale: Locale) -> String {
             } else {
                 "breaks"
             };
-            let mut out = format!(
-                "{} {break_word} ({} short · {} long) · {dur}",
-                summary.today_completed,
-                summary.today_short_completed,
-                summary.today_long_completed,
-            );
+            let mut out = if summary.today_completed == 0 {
+                format!("0 {break_word}")
+            } else {
+                format!(
+                    "{} {break_word} ({} short · {} long) · {dur}",
+                    summary.today_completed,
+                    summary.today_short_completed,
+                    summary.today_long_completed,
+                )
+            };
             if summary.today_skipped > 0 {
                 out.push_str(&format!(" · {} skipped", summary.today_skipped));
             }
@@ -212,12 +222,16 @@ fn format_today_summary(summary: &InsightsSummary, locale: Locale) -> String {
             out
         }
         Locale::Vi => {
-            let mut out = format!(
-                "{} lần nghỉ ({} ngắn · {} dài) · {dur}",
-                summary.today_completed,
-                summary.today_short_completed,
-                summary.today_long_completed,
-            );
+            let mut out = if summary.today_completed == 0 {
+                "0 lần nghỉ".to_owned()
+            } else {
+                format!(
+                    "{} lần nghỉ ({} ngắn · {} dài) · {dur}",
+                    summary.today_completed,
+                    summary.today_short_completed,
+                    summary.today_long_completed,
+                )
+            };
             if summary.today_skipped > 0 {
                 out.push_str(&format!(" · {} bỏ qua", summary.today_skipped));
             }
@@ -322,7 +336,8 @@ fn summary_card(state: &InsightsUiState, active_locale: Memo<Locale>) -> impl In
                     text(move || ui_text(active_locale.get()).insights_today_label)
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors::TEXT_PRIMARY),
+                        .text_color(colors::TEXT_PRIMARY)
+                        .flex_shrink_0(),
                 )
                 .child(
                     text(move || summary.with(|s| format_today_summary(s, active_locale.get())))
@@ -354,7 +369,8 @@ fn summary_card(state: &InsightsUiState, active_locale: Memo<Locale>) -> impl In
                     text(move || ui_text(active_locale.get()).insights_total_label)
                         .text_sm()
                         .font_weight(FontWeight::MEDIUM)
-                        .text_color(colors::TEXT_PRIMARY),
+                        .text_color(colors::TEXT_PRIMARY)
+                        .flex_shrink_0(),
                 )
                 .child(
                     text(move || summary.with(|s| format_total_summary(s, active_locale.get())))
@@ -546,12 +562,8 @@ fn weekly_chart_card(state: &InsightsUiState, active_locale: Memo<Locale>) -> im
 
 fn data_footer_row(state: InsightsUiState, active_locale: Memo<Locale>) -> impl IntoElement {
     let store = state.store;
-    let today = state.today;
     let confirming = state.confirming_clear;
-    let is_empty = computed(move || {
-        let day = today.get();
-        store.with(|s| s.days.is_empty() && s.summary(day).total_completed == 0)
-    });
+    let is_empty = computed(move || store.with(|s| s.days.is_empty()));
 
     let start_state = state.clone();
     let cancel_state = state.clone();
@@ -592,7 +604,7 @@ fn data_footer_row(state: InsightsUiState, active_locale: Memo<Locale>) -> impl 
                             .flex_row()
                             .items_center()
                             .gap_2()
-                            .child(secondary_button(
+                            .child(compact_secondary_button(
                                 move || ui_text(active_locale.get()).insights_clear_cancel,
                                 move || c_cancel.cancel_clear(),
                             ))
@@ -747,11 +759,24 @@ mod tests {
         };
         assert_eq!(
             format_today_summary(&skipped_only, Locale::En),
-            "0 breaks (0 short · 0 long) · 0s · 1 skipped"
+            "0 breaks · 1 skipped"
         );
         assert_eq!(
             format_today_summary(&skipped_only, Locale::Vi),
-            "0 lần nghỉ (0 ngắn · 0 dài) · 0s · 1 bỏ qua"
+            "0 lần nghỉ · 1 bỏ qua"
+        );
+
+        let postponed_only = InsightsSummary {
+            today_postponed: 2,
+            ..InsightsSummary::default()
+        };
+        assert_eq!(
+            format_today_summary(&postponed_only, Locale::En),
+            "0 breaks · 2 postponed"
+        );
+        assert_eq!(
+            format_today_summary(&postponed_only, Locale::Vi),
+            "0 lần nghỉ · 2 hoãn"
         );
 
         let one_break = InsightsSummary {
@@ -805,11 +830,10 @@ mod tests {
 
         #[component]
         fn TestDirectClearInsights() -> impl IntoElement {
-            let (cfg_path, insights_path) = DIRECT_CFG
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_default();
+            let Some((cfg_path, insights_path)) = DIRECT_CFG.lock().ok().and_then(|mut g| g.take())
+            else {
+                return view().into_element();
+            };
             let vm = SettingsViewModel::load_with_locale(cfg_path, Locale::En);
             build_settings_view_with_insights(
                 vm,
@@ -822,6 +846,7 @@ mod tests {
                     on_clear_insights: None,
                 },
             )
+            .into_element()
         }
 
         let mut app = Headless::start(EngineConfig {
@@ -832,7 +857,7 @@ mod tests {
 
         app.wait_for("Insights")?;
         app.press("Insights")?;
-        app.wait_for("0 breaks (0 short · 0 long) · 0s · 1 skipped")?;
+        app.wait_for("0 breaks · 1 skipped")?;
 
         // Open confirm step, switch away and back -> confirm resets and file is reloaded
         app.press("Clear history")?;
@@ -884,11 +909,10 @@ mod tests {
 
         #[component]
         fn TestEmptyInsights() -> impl IntoElement {
-            let (cfg_path, insights_path) = EMPTY_CFG
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_default();
+            let Some((cfg_path, insights_path)) = EMPTY_CFG.lock().ok().and_then(|mut g| g.take())
+            else {
+                return view().into_element();
+            };
             let vm = SettingsViewModel::load_with_locale(cfg_path, Locale::En);
             build_settings_view_with_insights(
                 vm,
@@ -901,6 +925,7 @@ mod tests {
                     on_clear_insights: None,
                 },
             )
+            .into_element()
         }
 
         let mut app = Headless::start(EngineConfig {
@@ -999,11 +1024,10 @@ mod tests {
 
         #[component]
         fn TestPopulatedInsights() -> impl IntoElement {
-            let (cfg_path, insights_path) = POP_CFG
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_default();
+            let Some((cfg_path, insights_path)) = POP_CFG.lock().ok().and_then(|mut g| g.take())
+            else {
+                return view().into_element();
+            };
             let vm = SettingsViewModel::load_with_locale(cfg_path, Locale::En);
             build_settings_view_with_insights(
                 vm,
@@ -1016,6 +1040,7 @@ mod tests {
                     on_clear_insights: None,
                 },
             )
+            .into_element()
         }
 
         let mut app = Headless::start(EngineConfig {
@@ -1181,11 +1206,10 @@ mod tests {
 
         #[component]
         fn TestClearErrInsights() -> impl IntoElement {
-            let (cfg_path, insights_path) = ERR_CFG
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_default();
+            let Some((cfg_path, insights_path)) = ERR_CFG.lock().ok().and_then(|mut g| g.take())
+            else {
+                return view().into_element();
+            };
             let vm = SettingsViewModel::load_with_locale(cfg_path, Locale::En);
             build_settings_view_with_insights(
                 vm,
@@ -1200,6 +1224,7 @@ mod tests {
                     })),
                 },
             )
+            .into_element()
         }
 
         let mut app = Headless::start(EngineConfig {
@@ -1324,6 +1349,104 @@ mod tests {
         }
 
         app.wait_for("1 break (1 short · 0 long) · 20s")?;
+        Ok(())
+    }
+
+    #[test]
+    fn nsh_headless_insights_rolls_over_midnight_when_yesterday_had_zero_breaks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = RepoTempDir::new("midnight-rollover")?;
+        let cfg_path = dir.file("config.toml");
+        let insights_path = dir.file("insights.toml");
+        let day1 = ymd(2026, 12, 3);
+        let day2 = ymd(2026, 12, 4);
+
+        let mut store = InsightsStore::default();
+        store.record(
+            ymd(2026, 12, 1),
+            BreakInsightEvent {
+                break_type: BreakType::Short,
+                outcome: InsightOutcome::Completed,
+                rest_secs: 20,
+            },
+        );
+        store.save_to_path(&insights_path)?;
+
+        let current_day = Arc::new(Mutex::new(day1));
+        let day_reader = Arc::clone(&current_day);
+
+        let steady_snap = StatusSnapshot {
+            state: SchedulerState::Waiting,
+            enabled: true,
+            next_break_type: Some(BreakType::Short),
+            next_break_name: None,
+            seconds_until_next_break: 600,
+            consecutive_skips: 0,
+            daemon_version: None,
+            insights: Some(store.summary(day1)),
+        };
+
+        struct MidnightFixture {
+            cfg_path: PathBuf,
+            insights_path: PathBuf,
+            snap: StatusSnapshot,
+            day_reader: Arc<Mutex<LocalDate>>,
+        }
+
+        static MIDNIGHT_CFG: Mutex<Option<MidnightFixture>> = Mutex::new(None);
+        {
+            let mut g = MIDNIGHT_CFG.lock().map_err(|e| e.to_string())?;
+            *g = Some(MidnightFixture {
+                cfg_path,
+                insights_path,
+                snap: steady_snap,
+                day_reader,
+            });
+        }
+
+        #[component]
+        fn TestMidnightRolloverInsights() -> impl IntoElement {
+            let Some(fixture) = MIDNIGHT_CFG.lock().ok().and_then(|mut g| g.take()) else {
+                return view().into_element();
+            };
+            let vm = SettingsViewModel::load_with_locale(fixture.cfg_path, Locale::En);
+            let snap_clone = fixture.snap.clone();
+            let day_cb = fixture.day_reader;
+            build_settings_view_with_insights(
+                vm,
+                Arc::new(Mutex::new(None)),
+                false,
+                SettingsStatusConfig {
+                    initial_status: Some(fixture.snap),
+                    on_poll_status: Some(Arc::new(move || Some(snap_clone.clone()))),
+                },
+                SettingsInsightsConfig {
+                    insights_path: Some(fixture.insights_path),
+                    local_today: Some(Arc::new(move || {
+                        day_cb.lock().map_or_else(|_| ymd(2026, 12, 3), |g| *g)
+                    })),
+                    on_clear_insights: None,
+                },
+            )
+            .into_element()
+        }
+
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(920.0), Points(680.0)),
+            ..EngineConfig::new(Root::of::<TestMidnightRolloverInsights>())
+        })
+        .map_err(|e| e.to_string())?;
+
+        app.wait_for("Insights")?;
+        app.press("Insights")?;
+        app.wait_for("03/12")?;
+        assert!(!app.shows("04/12"));
+
+        // Flip date past midnight while the daemon snapshot itself remains identical.
+        if let Ok(mut g) = current_day.lock() {
+            *g = day2;
+        }
+        app.wait_for("04/12")?;
         Ok(())
     }
 }

@@ -427,7 +427,7 @@ fn resolve_tz_file_path(tz_trimmed: &str) -> Option<std::path::PathBuf> {
         return Some(std::path::PathBuf::from("/etc/localtime"));
     }
     let path = std::path::Path::new(target);
-    if path.is_absolute() {
+    if target.starts_with('/') || path.is_absolute() {
         return Some(path.to_path_buf());
     }
     if path

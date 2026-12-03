@@ -285,4 +285,67 @@ mod tests {
         assert!(HELP_TEXT.contains("--background"));
         Ok(())
     }
+
+    #[test]
+    fn cli_flag_equivalences_conflicts_and_psn_transparency_property() -> Result<(), CliParseError>
+    {
+        // --flag=val and --flag val produce identical CliArgs.
+        let eq_form = parse_args(["--config=a.toml", "--socket=b.sock", "--disable=15"])?;
+        let sep_form = parse_args([
+            "--config",
+            "a.toml",
+            "--socket",
+            "b.sock",
+            "--disable",
+            "15",
+        ])?;
+        assert_eq!(eq_form, sep_form);
+
+        // -psn_* LaunchServices arguments are transparent before or after any command.
+        for base in [
+            vec!["--status", "--json"],
+            vec!["--background", "--headless"],
+            vec!["-d", "30"],
+            vec!["--disable=30"],
+            vec!["-t"],
+        ] {
+            let expected = parse_args(base.iter().copied())?;
+            for pos in [0, base.len()] {
+                let mut with_psn = base.clone();
+                with_psn.insert(pos, "-psn_0_424242");
+                assert_eq!(parse_args(with_psn)?, expected);
+            }
+        }
+
+        // --json without --status is always rejected.
+        for mode_flag in ["", "-e", "-t", "-b", "-l", "-s", "-q", "-d"] {
+            let args: Vec<&str> = if mode_flag.is_empty() {
+                vec!["--json"]
+            } else {
+                vec![mode_flag, "--json"]
+            };
+            assert!(parse_args(args).is_err());
+        }
+
+        // Distinct mode flags conflict in either order (including -d / --disable=5).
+        let modes = [
+            "--status",
+            "-e",
+            "-t",
+            "-b",
+            "-l",
+            "-s",
+            "-q",
+            "--disable=5",
+        ];
+        for (i, &a) in modes.iter().enumerate() {
+            for &b in &modes[i + 1..] {
+                assert!(parse_args([a, b]).is_err());
+                assert!(parse_args([b, a]).is_err());
+            }
+            assert!(parse_args(["-d", a]).is_err());
+            assert!(parse_args([a, "-d"]).is_err());
+        }
+        Ok(())
+    }
 }

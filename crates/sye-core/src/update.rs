@@ -422,4 +422,44 @@ short_bad_hash  safe-your-eyes-linux-aarch64\n";
         let _ = fs::remove_dir_all(&repo_tmp);
         Ok(())
     }
+
+    #[test]
+    fn semver_order_round_trip_and_sha256_invariants() {
+        let mut rng = crate::rng::SplitMix64::new(0x5EED_09DA);
+        let mut samples = Vec::with_capacity(40);
+        for _ in 0..40 {
+            let v = SemVer {
+                major: rng.next_u64() % 10,
+                minor: rng.next_u64() % 20,
+                patch: rng.next_u64() % 30,
+            };
+            let s = v.to_string();
+            assert_eq!(SemVer::parse_stable(&s), Some(v));
+            assert_eq!(SemVer::parse_stable(&format!("v{s}")), Some(v));
+            samples.push(s);
+        }
+
+        // Strict partial order invariants: irreflexivity, asymmetry, transitivity.
+        for a in &samples {
+            assert!(!is_newer_version(a, a));
+            for b in &samples {
+                if is_newer_version(a, b) {
+                    assert!(!is_newer_version(b, a));
+                    for c in &samples {
+                        if is_newer_version(b, c) {
+                            assert!(is_newer_version(a, c));
+                        }
+                    }
+                }
+            }
+        }
+
+        // parse_sha256sums always returns 64-char lowercase hex.
+        let upper_hex = "ABCDEF0123456789".repeat(4);
+        let content = format!("{upper_hex}  *my-asset.zip\n");
+        let parsed = parse_sha256sums(&content, "my-asset.zip");
+        assert!(parsed.as_ref().is_some_and(|h| {
+            h.len() == 64 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        }));
+    }
 }

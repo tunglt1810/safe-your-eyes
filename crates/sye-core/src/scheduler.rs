@@ -565,7 +565,10 @@ impl<C: Clock> Scheduler<C> {
             if now < hold.cap_ms {
                 return Vec::new();
             }
-            return self.release_pre_break_hold(hold.cap_ms);
+            let actions = self.release_pre_break_hold(hold.cap_ms);
+            if now < self.next_break_at_ms {
+                return actions;
+            }
         }
         if now < self.next_break_at_ms {
             if self.pre_break_notification_active {
@@ -612,12 +615,13 @@ impl<C: Clock> Scheduler<C> {
     fn handle_disable(&mut self, duration_secs: Option<u64>) -> Vec<SchedulerAction> {
         let mut actions = Vec::new();
         self.push_active_state_cleanup(&mut actions);
+        self.clear_pre_break_hold();
 
         self.smart_pause.reset();
         self.state = SchedulerState::Stopped;
 
         match duration_secs {
-            Some(secs) if secs > 0 => {
+            Some(secs) if secs > 0 && self.queue.is_some() => {
                 let now_mono = self.now_mono_ms();
                 let now_wall = self.now_wall_secs();
                 self.resume_at_ms = Some(now_mono.saturating_add(secs.saturating_mul(1000)));
@@ -653,6 +657,7 @@ impl<C: Clock> Scheduler<C> {
         };
 
         self.push_active_state_cleanup(&mut actions);
+        self.clear_pre_break_hold();
 
         self.resting_since_mono_ms = now_mono;
         self.resting_since_wall_secs = self.now_wall_secs();
@@ -665,6 +670,7 @@ impl<C: Clock> Scheduler<C> {
         if self.state != SchedulerState::Resting {
             return Vec::new();
         }
+        self.smart_pause.reset();
         if self.queue.is_none() {
             self.state = SchedulerState::Stopped;
             return vec![SchedulerAction::UpdateTray(self.tray_snapshot())];
@@ -848,15 +854,16 @@ impl<C: Clock> Scheduler<C> {
                 None => Vec::new(),
             };
         }
+        let remaining_ms = self.next_break_at_ms.saturating_sub(now);
         let budget_ms = PRE_BREAK_HOLD_MAX_MS.saturating_sub(self.pre_break_hold_used_ms);
         if self.pre_break_hold.is_some()
+            || remaining_ms == 0
             || budget_ms == 0
             || !self.pre_break_notification_active
             || !self.pre_break_controls().any()
         {
             return Vec::new();
         }
-        let remaining_ms = self.next_break_at_ms.saturating_sub(now);
         let cap_ms = now.saturating_add(budget_ms);
         self.pre_break_hold = Some(PreBreakHold {
             started_ms: now,
@@ -875,7 +882,8 @@ impl<C: Clock> Scheduler<C> {
             .pre_break_hold_used_ms
             .saturating_add(at_ms.saturating_sub(hold.started_ms));
         self.next_break_at_ms = at_ms.saturating_add(hold.remaining_ms);
-        self.pre_break_notify_actions(hold.remaining_ms, false)
+        let actual_remaining_ms = self.next_break_at_ms.saturating_sub(self.now_mono_ms());
+        self.pre_break_notify_actions(actual_remaining_ms, false)
     }
 
     fn pre_break_notify_actions(&mut self, remaining_ms: u64, held: bool) -> Vec<SchedulerAction> {
@@ -944,28 +952,66 @@ impl<C: Clock> Scheduler<C> {
 
         let mut actions = Vec::new();
         self.push_active_state_cleanup(&mut actions);
+        self.clear_pre_break_hold();
 
         self.config = new_cfg;
         self.queue = BreakQueue::from_config(&self.config, self.rng_seed);
-        self.smart_pause.reset();
 
-        if self.state == SchedulerState::Stopped || self.queue.is_none() {
-            if self.queue.is_none() {
-                self.state = SchedulerState::Stopped;
-                self.resume_at_ms = None;
-                self.disabled_until_unix_secs = None;
+        match self.state {
+            SchedulerState::Start => {
+                self.smart_pause.reset();
+                actions.push(SchedulerAction::UpdateTray(self.tray_snapshot()));
+                actions
             }
-            actions.push(SchedulerAction::UpdateTray(self.tray_snapshot()));
-            return actions;
+            SchedulerState::Resting => {
+                if self.queue.is_none() {
+                    self.smart_pause.reset();
+                    self.state = SchedulerState::Stopped;
+                    self.resume_at_ms = None;
+                    self.disabled_until_unix_secs = None;
+                    actions.push(SchedulerAction::UpdateTray(self.tray_snapshot()));
+                    return actions;
+                }
+                if self.smart_pause.is_idle_paused() && !self.config.smart_pause.enabled {
+                    self.smart_pause.reset();
+                    actions.extend(self.enter_waiting_fresh());
+                    return actions;
+                }
+                self.remaining_until_break_ms = 0;
+                actions.push(SchedulerAction::UpdateTray(self.tray_snapshot()));
+                actions
+            }
+            SchedulerState::Stopped => {
+                self.smart_pause.reset();
+                if self.queue.is_none() {
+                    self.resume_at_ms = None;
+                    self.disabled_until_unix_secs = None;
+                }
+                actions.push(SchedulerAction::UpdateTray(self.tray_snapshot()));
+                actions
+            }
+            SchedulerState::Waiting
+            | SchedulerState::PreBreak
+            | SchedulerState::Break
+            | SchedulerState::Quit => {
+                self.smart_pause.reset();
+                if self.queue.is_none() {
+                    self.state = SchedulerState::Stopped;
+                    self.resume_at_ms = None;
+                    self.disabled_until_unix_secs = None;
+                    actions.push(SchedulerAction::UpdateTray(self.tray_snapshot()));
+                    return actions;
+                }
+                actions.extend(self.enter_waiting_fresh());
+                actions
+            }
         }
-
-        actions.extend(self.enter_waiting_fresh());
-        actions
     }
 
     fn handle_quit(&mut self) -> Vec<SchedulerAction> {
         let mut actions = Vec::new();
         self.push_active_state_cleanup(&mut actions);
+        self.clear_pre_break_hold();
         self.smart_pause.reset();
         self.resume_at_ms = None;
         self.disabled_until_unix_secs = None;
@@ -977,7 +1023,13 @@ impl<C: Clock> Scheduler<C> {
         actions
     }
 
+    const fn clear_pre_break_hold(&mut self) {
+        self.pre_break_hold = None;
+        self.pre_break_hold_used_ms = 0;
+    }
+
     fn dismiss_pre_break_notification(&mut self, actions: &mut Vec<SchedulerAction>) {
+        self.pre_break_hold = None;
         self.last_pre_break_notified_secs = None;
         if std::mem::take(&mut self.pre_break_notification_active) {
             actions.push(SchedulerAction::DismissNotification);
@@ -1030,6 +1082,7 @@ impl<C: Clock> Scheduler<C> {
         self.state = SchedulerState::Break;
         self.pre_break_notification_active = false;
         self.last_pre_break_notified_secs = None;
+        self.clear_pre_break_hold();
         self.break_duration_ms = spec.duration_secs.saturating_mul(1000);
         self.overlay_shown = false;
         self.break_started_ms = now_ms;
@@ -1091,6 +1144,7 @@ impl<C: Clock> Scheduler<C> {
             self.state = SchedulerState::Stopped;
             self.pre_break_notification_active = false;
             self.last_pre_break_notified_secs = None;
+            self.clear_pre_break_hold();
             return vec![SchedulerAction::UpdateTray(self.tray_snapshot())];
         };
         self.enter_waiting_with_wait_secs(wait_secs)
@@ -1105,6 +1159,7 @@ impl<C: Clock> Scheduler<C> {
         self.state = SchedulerState::Waiting;
         self.pre_break_notification_active = false;
         self.last_pre_break_notified_secs = None;
+        self.clear_pre_break_hold();
         self.next_break_at_ms = now.saturating_add(wait_ms);
         self.pre_break_at_ms = self.next_break_at_ms.saturating_sub(warning_ms);
         self.countdown_started_ms = now;
@@ -2858,5 +2913,659 @@ mod tests {
         clock.advance_secs(10);
         let _ = sched.tick();
         assert_eq!(sched.state(), SchedulerState::Break);
+    }
+
+    impl<C: Clock> Scheduler<C> {
+        fn assert_invariants(&self) {
+            assert!(
+                !self.smart_pause.is_idle_paused() || self.state == SchedulerState::Resting,
+                "INV-S2 violated: smart_pause.idle_paused while in {:?}",
+                self.state
+            );
+            assert!(
+                self.pre_break_hold_used_ms <= PRE_BREAK_HOLD_MAX_MS,
+                "INV-S3 violated: hold budget exceeded ({})",
+                self.pre_break_hold_used_ms
+            );
+            if let Some(hold) = self.pre_break_hold {
+                assert_eq!(self.state, SchedulerState::PreBreak, "INV-S3 state");
+                assert!(self.pre_break_notification_active, "INV-S3 banner");
+                assert!(hold.remaining_ms > 0, "INV-S3 zero remaining");
+                assert!(hold.started_ms <= hold.cap_ms, "INV-S3 inverted cap");
+                assert!(
+                    hold.cap_ms - hold.started_ms
+                        <= PRE_BREAK_HOLD_MAX_MS - self.pre_break_hold_used_ms,
+                    "INV-S3 cap exceeds remaining budget"
+                );
+            }
+            assert!(
+                !self.pre_break_notification_active || self.state == SchedulerState::PreBreak,
+                "INV-S6 violated: banner active in {:?}",
+                self.state
+            );
+            assert!(
+                self.queue.is_some()
+                    || matches!(
+                        self.state,
+                        SchedulerState::Start | SchedulerState::Stopped | SchedulerState::Quit
+                    ),
+                "INV-S8 violated: empty queue in {:?}",
+                self.state
+            );
+            assert_eq!(
+                self.resume_at_ms.is_some(),
+                self.disabled_until_unix_secs.is_some(),
+                "INV-S9 violated: resume_at_ms / disabled_until_unix_secs mismatch"
+            );
+            assert!(
+                self.resume_at_ms.is_none()
+                    || (self.state == SchedulerState::Stopped && self.queue.is_some()),
+                "INV-S9 violated: timed disable set outside Stopped-with-queue ({:?})",
+                self.state
+            );
+            if matches!(
+                self.state,
+                SchedulerState::Waiting | SchedulerState::PreBreak | SchedulerState::Break
+            ) {
+                assert!(self.next_deadline().is_some(), "INV-S10 missing deadline");
+            }
+            if self.state == SchedulerState::Waiting {
+                assert!(
+                    self.pre_break_at_ms <= self.next_break_at_ms,
+                    "INV-S10 violated: pre_break_at_ms > next_break_at_ms"
+                );
+            }
+            let status = self.status_snapshot();
+            let tray = self.tray_snapshot();
+            assert_eq!(status.enabled, tray.enabled);
+            assert_eq!(
+                tray.menu_locked,
+                self.config.strict_break
+                    && matches!(self.state, SchedulerState::PreBreak | SchedulerState::Break)
+            );
+        }
+    }
+
+    #[test]
+    fn smart_pause_resets_when_exit_resting_or_enable_interrupts_rest() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        clock.advance_secs(300);
+        let _ = sched.handle_event(SchedulerEvent::IdleObserved(Duration::from_secs(300)));
+        assert_eq!(sched.state(), SchedulerState::Resting);
+        assert!(sched.smart_pause.is_idle_paused());
+
+        let _ = sched.handle_event(SchedulerEvent::Enable);
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        sched.assert_invariants();
+
+        // Subsequent idle below threshold must not think we are still idle-paused.
+        let actions = sched.handle_event(SchedulerEvent::IdleObserved(Duration::from_secs(10)));
+        assert!(actions.is_empty());
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        sched.assert_invariants();
+    }
+
+    #[test]
+    fn defer_break_clears_active_pre_break_hold() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = into_pre_break(&mut sched, &clock);
+        let _ = sched.handle_event(SchedulerEvent::PreBreakHold { held: true });
+        assert!(sched.pre_break_hold.is_some());
+
+        let actions = sched.handle_event(SchedulerEvent::DeferBreak { delay_secs: 2 });
+        assert!(has_dismiss(&actions));
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+        assert!(sched.pre_break_hold.is_none());
+        sched.assert_invariants();
+
+        clock.advance_secs(2);
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::Break);
+        sched.assert_invariants();
+    }
+
+    #[test]
+    fn pre_break_hold_rejected_when_countdown_already_expired() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = into_pre_break(&mut sched, &clock);
+        clock.advance_secs(10);
+
+        let actions = sched.handle_event(SchedulerEvent::PreBreakHold { held: true });
+        assert!(actions.is_empty());
+        assert!(sched.pre_break_hold.is_none());
+        sched.assert_invariants();
+
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::Break);
+        sched.assert_invariants();
+    }
+
+    #[test]
+    fn disable_with_empty_queue_and_reload_to_empty_clears_timed_resume() {
+        let clock = FakeClock::default();
+        let empty_cfg = Config {
+            short_breaks: Vec::new(),
+            long_breaks: Vec::new(),
+            ..test_config()
+        };
+        let mut empty_sched = Scheduler::new(empty_cfg.clone(), &clock, 1);
+        let _ = empty_sched.handle_event(SchedulerEvent::Start);
+        let _ = empty_sched.handle_event(SchedulerEvent::Disable {
+            duration_secs: Some(60),
+        });
+        assert_eq!(empty_sched.state(), SchedulerState::Stopped);
+        assert_eq!(empty_sched.next_deadline(), None);
+        assert_eq!(empty_sched.tray_snapshot().disabled_until_unix_secs, None);
+        empty_sched.assert_invariants();
+
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        let _ = sched.handle_event(SchedulerEvent::Disable {
+            duration_secs: Some(60),
+        });
+        assert!(sched.next_deadline().is_some());
+        assert!(sched.tray_snapshot().disabled_until_unix_secs.is_some());
+
+        let _ = sched.handle_event(SchedulerEvent::ReloadConfig(empty_cfg));
+        assert_eq!(sched.state(), SchedulerState::Stopped);
+        assert_eq!(sched.next_deadline(), None);
+        assert_eq!(sched.tray_snapshot().disabled_until_unix_secs, None);
+        sched.assert_invariants();
+    }
+
+    #[test]
+    fn pre_break_hold_late_tick_past_cap_plus_remaining_enters_break() {
+        // Case A: hold.cap_ms < now < hold.cap_ms + hold.remaining_ms -> releases hold with updated remaining secs.
+        let clock_a = FakeClock::default();
+        let mut sched_a = Scheduler::new(test_config(), &clock_a, 1);
+        let _ = into_pre_break(&mut sched_a, &clock_a);
+        let _ = sched_a.handle_event(SchedulerEvent::PreBreakHold { held: true });
+        clock_a.advance_secs(63);
+        let actions_a = sched_a.tick();
+        assert_eq!(sched_a.state(), SchedulerState::PreBreak);
+        assert_eq!(notify_secs_held(&actions_a), Some((7, false)));
+        sched_a.assert_invariants();
+
+        // Case B: now >= hold.cap_ms + hold.remaining_ms -> falls through and enters Break in the same tick.
+        let clock_b = FakeClock::default();
+        let mut sched_b = Scheduler::new(test_config(), &clock_b, 1);
+        let _ = into_pre_break(&mut sched_b, &clock_b);
+        let _ = sched_b.handle_event(SchedulerEvent::PreBreakHold { held: true });
+        clock_b.advance_secs(70);
+        let actions_b = sched_b.tick();
+        assert_eq!(sched_b.state(), SchedulerState::Break);
+        assert!(
+            actions_b
+                .iter()
+                .any(|a| matches!(a, SchedulerAction::ShowOverlay(_)))
+        );
+        assert!(has_dismiss(&actions_b));
+        sched_b.assert_invariants();
+    }
+
+    #[test]
+    fn reload_config_preserves_start_and_resting_states() {
+        let clock = FakeClock::default();
+        let mut start_sched = Scheduler::new(test_config(), &clock, 1);
+        let updated = Config {
+            short_break_interval_secs: 600,
+            ..test_config()
+        };
+        let _ = start_sched.handle_event(SchedulerEvent::ReloadConfig(updated.clone()));
+        assert_eq!(start_sched.state(), SchedulerState::Start);
+        start_sched.assert_invariants();
+
+        let mut rest_sched = Scheduler::new(test_config(), &clock, 1);
+        let _ = rest_sched.handle_event(SchedulerEvent::Start);
+        clock.advance_secs(300);
+        let _ = rest_sched.handle_event(SchedulerEvent::IdleObserved(Duration::from_secs(300)));
+        assert_eq!(rest_sched.state(), SchedulerState::Resting);
+        let _ = rest_sched.handle_event(SchedulerEvent::ReloadConfig(updated));
+        assert_eq!(rest_sched.state(), SchedulerState::Resting);
+        rest_sched.assert_invariants();
+
+        // Resuming from idle after config reload still works.
+        clock.advance_secs(5);
+        let _ = rest_sched.handle_event(SchedulerEvent::IdleObserved(Duration::ZERO));
+        assert_eq!(rest_sched.state(), SchedulerState::Waiting);
+        rest_sched.assert_invariants();
+
+        // Disabling smart_pause while idle-paused must exit Resting cleanly so we don't deadlock.
+        clock.advance_secs(300);
+        let _ = rest_sched.handle_event(SchedulerEvent::IdleObserved(Duration::from_secs(300)));
+        assert_eq!(rest_sched.state(), SchedulerState::Resting);
+        let mut no_smart_pause = test_config();
+        no_smart_pause.smart_pause.enabled = false;
+        let _ = rest_sched.handle_event(SchedulerEvent::ReloadConfig(no_smart_pause));
+        assert_eq!(rest_sched.state(), SchedulerState::Waiting);
+        rest_sched.assert_invariants();
+    }
+
+    fn random_fuzzer_config(rng: &mut crate::rng::SplitMix64) -> Config {
+        let short_interval = 10 + (rng.next_u64() % 50);
+        let short_dur = 2 + (rng.next_u64() % 10);
+        let long_interval = short_interval * (2 + (rng.next_u64() % 3));
+        let long_dur = 5 + (rng.next_u64() % 15);
+        let warning = if rng.next_u64().is_multiple_of(5) {
+            0
+        } else {
+            1 + (rng.next_u64() % (short_interval - 1).min(15))
+        };
+        let list_mode = rng.next_u64() % 4;
+        let (short_breaks, long_breaks) = match list_mode {
+            0 => (Vec::new(), Vec::new()),
+            1 => (
+                vec![
+                    crate::config::BreakSpec::new("S1"),
+                    crate::config::BreakSpec::new("S2"),
+                ],
+                Vec::new(),
+            ),
+            2 => (Vec::new(), vec![crate::config::BreakSpec::new("L1")]),
+            _ => (
+                vec![
+                    crate::config::BreakSpec::new("S1"),
+                    crate::config::BreakSpec::new("S2"),
+                    crate::config::BreakSpec::new("S3"),
+                ],
+                vec![
+                    crate::config::BreakSpec::new("L1"),
+                    crate::config::BreakSpec::new("L2"),
+                ],
+            ),
+        };
+        Config {
+            short_break_interval_secs: short_interval,
+            short_break_duration_secs: short_dur,
+            long_break_interval_secs: long_interval,
+            long_break_duration_secs: long_dur,
+            pre_break_warning_secs: warning,
+            strict_break: rng.next_u64().is_multiple_of(4),
+            allow_postpone: !rng.next_u64().is_multiple_of(5),
+            postpone_duration_secs: 2 + (rng.next_u64() % 20),
+            random_order: rng.next_u64().is_multiple_of(2),
+            shortcut_disable_secs: rng.next_u64() % 4,
+            fade_in_ms: 0,
+            persist_state: rng.next_u64().is_multiple_of(2),
+            smart_pause: crate::config::SmartPauseConfig {
+                enabled: !rng.next_u64().is_multiple_of(5),
+                idle_threshold_secs: 5 + (rng.next_u64() % 20),
+                postpone_if_active: rng.next_u64().is_multiple_of(3),
+            },
+            do_not_disturb: DoNotDisturbConfig {
+                enabled: rng.next_u64().is_multiple_of(2),
+                skip_break_windows: Vec::new(),
+                take_break_windows: Vec::new(),
+                while_on_battery: rng.next_u64().is_multiple_of(5),
+                while_gaming: rng.next_u64().is_multiple_of(4),
+                while_in_meeting: rng.next_u64().is_multiple_of(4),
+            },
+            audible_alert: AudibleAlertConfig {
+                pre_break: rng.next_u64().is_multiple_of(2),
+                post_break: rng.next_u64().is_multiple_of(2),
+                volume: 50,
+            },
+            limit_consecutive_skips: SkipLimitConfig {
+                enabled: rng.next_u64().is_multiple_of(2),
+                max_skips: 1 + u32::try_from(rng.next_u64() % 3).unwrap_or(0),
+            },
+            short_breaks,
+            long_breaks,
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn stateful_scheduler_invariants_across_random_sequences() {
+        for seed in 1u64..=200 {
+            let mut rng = crate::rng::SplitMix64::new(seed ^ 0xA5A5_5A5A_1234_5678);
+            let clock = FakeClock::default();
+            let mut sched = Scheduler::new(random_fuzzer_config(&mut rng), &clock, seed);
+            let mut banner_open = false;
+            let mut overlay_open = false;
+            let mut seen_quit = false;
+
+            sched.assert_invariants();
+
+            for _step in 0..250 {
+                let dt_ms = match rng.next_u64() % 6 {
+                    0 => 0,
+                    1 => 250,
+                    2 => 1000,
+                    3 => 5000,
+                    4 => 25_000,
+                    _ => 90_000,
+                };
+                clock.advance(Duration::from_millis(dt_ms));
+                if rng.next_u64().is_multiple_of(12) {
+                    // Exercise backward and forward wall-clock jumps.
+                    let jump_secs = rng.next_u64() % 200;
+                    clock.set_wall_unix(Duration::from_secs(1_700_000_000 + jump_secs));
+                }
+
+                let prev_state = sched.state();
+                let prev_cfg = sched.config().clone();
+                let prev_locked = sched.is_shortcut_locked();
+                let prev_limit_hit = sched
+                    .skip_limit
+                    .controls_disabled(&sched.effective_skip_limit());
+                let prev_skips = sched.skip_limit.count();
+                let prev_spec = sched.queue.as_ref().map(|q| q.current().spec.clone());
+
+                enum Op {
+                    Event(SchedulerEvent),
+                    Tick,
+                    TickWithPolicies(Option<Duration>, DndContext),
+                    EvalPreBreak(Option<Duration>, DndContext),
+                }
+
+                let op = match rng.next_u64() % 22 {
+                    0 => Op::Event(SchedulerEvent::Start),
+                    1 => Op::Event(SchedulerEvent::Enable),
+                    2 => {
+                        let dur = match rng.next_u64() % 3 {
+                            0 => None,
+                            1 => Some(0),
+                            _ => Some(1 + (rng.next_u64() % 30)),
+                        };
+                        Op::Event(SchedulerEvent::Disable { duration_secs: dur })
+                    }
+                    3 => Op::Event(SchedulerEvent::EnterResting),
+                    4 => {
+                        let credit = if rng.next_u64().is_multiple_of(2) {
+                            None
+                        } else {
+                            Some(rng.next_u64() % 60)
+                        };
+                        Op::Event(SchedulerEvent::ExitResting {
+                            credit_idle_secs: credit,
+                        })
+                    }
+                    5 => Op::Event(SchedulerEvent::IdleObserved(Duration::from_secs(
+                        rng.next_u64() % 45,
+                    ))),
+                    6 => {
+                        let kind = match rng.next_u64() % 3 {
+                            0 => None,
+                            1 => Some(BreakType::Short),
+                            _ => Some(BreakType::Long),
+                        };
+                        Op::Event(SchedulerEvent::TakeBreak { kind })
+                    }
+                    7 => Op::Event(SchedulerEvent::OverlayLaunching),
+                    8 => Op::Event(SchedulerEvent::OverlayShown),
+                    9 => {
+                        let outcome = match rng.next_u64() % 4 {
+                            0 => OverlayOutcome::Completed,
+                            1 => OverlayOutcome::Skipped,
+                            2 => OverlayOutcome::Postponed {
+                                duration_secs: rng.next_u64() % 15,
+                            },
+                            _ => OverlayOutcome::Closed,
+                        };
+                        Op::Event(SchedulerEvent::OverlayFinished(outcome))
+                    }
+                    10 => Op::Event(SchedulerEvent::DeferBreak {
+                        delay_secs: rng.next_u64() % 10,
+                    }),
+                    11 => Op::Event(SchedulerEvent::CancelCurrentBreak),
+                    12 => Op::Event(SchedulerEvent::ReloadConfig(random_fuzzer_config(&mut rng))),
+                    13 => Op::Event(SchedulerEvent::PreBreakPostpone),
+                    14 => Op::Event(SchedulerEvent::PreBreakSkip),
+                    15 => Op::Event(SchedulerEvent::PreBreakPause {
+                        duration_secs: if rng.next_u64().is_multiple_of(2) {
+                            None
+                        } else {
+                            Some(1 + (rng.next_u64() % 30))
+                        },
+                    }),
+                    16 => Op::Event(SchedulerEvent::PreBreakHold {
+                        held: rng.next_u64().is_multiple_of(2),
+                    }),
+                    17 => {
+                        if rng.next_u64().is_multiple_of(25) {
+                            Op::Event(SchedulerEvent::Quit)
+                        } else {
+                            Op::Tick
+                        }
+                    }
+                    18 | 19 => Op::Tick,
+                    20 => {
+                        let idle = Some(Duration::from_secs(rng.next_u64() % 5));
+                        let ctx = DndContext {
+                            is_fullscreen: rng.next_u64().is_multiple_of(6),
+                            on_battery: rng.next_u64().is_multiple_of(6),
+                            game_detected: rng.next_u64().is_multiple_of(6),
+                            meeting_detected: rng.next_u64().is_multiple_of(6),
+                            ..DndContext::default()
+                        };
+                        Op::TickWithPolicies(idle, ctx)
+                    }
+                    _ => {
+                        let idle = Some(Duration::from_secs(rng.next_u64() % 5));
+                        let ctx = DndContext {
+                            is_fullscreen: rng.next_u64().is_multiple_of(6),
+                            on_battery: rng.next_u64().is_multiple_of(6),
+                            game_detected: rng.next_u64().is_multiple_of(6),
+                            meeting_detected: rng.next_u64().is_multiple_of(6),
+                            ..DndContext::default()
+                        };
+                        Op::EvalPreBreak(idle, ctx)
+                    }
+                };
+
+                let actions = match &op {
+                    Op::Event(ev) => sched.handle_event(ev.clone()),
+                    Op::Tick => sched.tick(),
+                    Op::TickWithPolicies(idle, ctx) => sched.tick_with_policies(*idle, Some(ctx)),
+                    Op::EvalPreBreak(idle, ctx) => {
+                        sched.evaluate_pre_break_policies(*idle, Some(ctx))
+                    }
+                };
+
+                sched.assert_invariants();
+
+                // INV-S1: Quit is terminal.
+                if seen_quit {
+                    assert_eq!(sched.state(), SchedulerState::Quit);
+                    assert!(actions.is_empty(), "Quit must ignore all subsequent inputs");
+                }
+                if sched.state() == SchedulerState::Quit {
+                    seen_quit = true;
+                }
+
+                // Track banner & overlay host invariants (INV-S6, INV-S7).
+                if matches!(
+                    op,
+                    Op::Event(SchedulerEvent::OverlayFinished(OverlayOutcome::Closed))
+                ) && prev_state == SchedulerState::Break
+                {
+                    overlay_open = false;
+                }
+                for action in &actions {
+                    match action {
+                        SchedulerAction::NotifyPreBreak { .. } => banner_open = true,
+                        SchedulerAction::DismissNotification => {
+                            assert!(
+                                banner_open,
+                                "INV-S6 violated on seed {seed}: DismissNotification emitted without active banner"
+                            );
+                            banner_open = false;
+                        }
+                        SchedulerAction::ShowOverlay(_) => {
+                            assert!(
+                                !overlay_open,
+                                "INV-S7 violated on seed {seed}: ShowOverlay emitted while overlay already open"
+                            );
+                            overlay_open = true;
+                        }
+                        SchedulerAction::CloseOverlay => {
+                            assert!(
+                                overlay_open,
+                                "INV-S7 violated on seed {seed}: CloseOverlay emitted without active overlay"
+                            );
+                            overlay_open = false;
+                        }
+                        _ => {}
+                    }
+                }
+                assert_eq!(
+                    banner_open, sched.pre_break_notification_active,
+                    "INV-S6 violated on seed {seed}: host banner_open={banner_open} != scheduler={}",
+                    sched.pre_break_notification_active
+                );
+                if sched.state() != SchedulerState::Break {
+                    assert!(
+                        !overlay_open,
+                        "INV-S7 violated on seed {seed}: overlay left open in {:?}",
+                        sched.state()
+                    );
+                }
+
+                // INV-S5 & INV-Q5 checks on discrete events before Quit.
+                if !seen_quit && let Op::Event(ev) = &op {
+                    match ev {
+                        SchedulerEvent::OverlayFinished(OverlayOutcome::Skipped)
+                            if prev_state == SchedulerState::Break
+                                && (prev_cfg.strict_break || prev_locked || prev_limit_hit) =>
+                        {
+                            assert!(actions.is_empty());
+                            assert_eq!(sched.state(), SchedulerState::Break);
+                            assert_eq!(sched.skip_limit.count(), prev_skips);
+                        }
+                        SchedulerEvent::OverlayFinished(OverlayOutcome::Skipped)
+                            if prev_state == SchedulerState::Break
+                                && !prev_cfg.strict_break
+                                && !prev_locked
+                                && !prev_limit_hit =>
+                        {
+                            assert_eq!(sched.skip_limit.count(), prev_skips.saturating_add(1));
+                            assert!(
+                                !actions.iter().any(|a| matches!(
+                                    a,
+                                    SchedulerAction::PlayChime {
+                                        kind: ChimeKind::PostBreak,
+                                        ..
+                                    }
+                                )),
+                                "accepted Skipped must not play PostBreak chime"
+                            );
+                        }
+                        SchedulerEvent::OverlayFinished(OverlayOutcome::Postponed { .. })
+                            if prev_state == SchedulerState::Break
+                                && (!prev_cfg.allow_postpone || prev_locked || prev_limit_hit) =>
+                        {
+                            assert!(actions.is_empty());
+                            assert_eq!(sched.state(), SchedulerState::Break);
+                            assert_eq!(sched.skip_limit.count(), prev_skips);
+                        }
+                        SchedulerEvent::OverlayFinished(OverlayOutcome::Postponed { .. })
+                            if prev_state == SchedulerState::Break
+                                && prev_cfg.allow_postpone
+                                && !prev_locked
+                                && !prev_limit_hit =>
+                        {
+                            assert_eq!(sched.state(), SchedulerState::Waiting);
+                            assert_eq!(sched.skip_limit.count(), prev_skips.saturating_add(1));
+                            assert_eq!(
+                                sched.queue.as_ref().map(|q| q.current().spec.clone()),
+                                prev_spec,
+                                "INV-Q5 violated on overlay Postponed"
+                            );
+                        }
+                        SchedulerEvent::OverlayFinished(OverlayOutcome::Completed)
+                            if prev_state == SchedulerState::Break =>
+                        {
+                            assert_eq!(sched.skip_limit.count(), 0);
+                        }
+                        SchedulerEvent::PreBreakSkip
+                            if prev_state == SchedulerState::PreBreak
+                                && (prev_cfg.strict_break || prev_limit_hit) =>
+                        {
+                            assert!(actions.is_empty());
+                            assert_eq!(sched.state(), SchedulerState::PreBreak);
+                        }
+                        SchedulerEvent::PreBreakSkip
+                            if prev_state == SchedulerState::PreBreak
+                                && !prev_cfg.strict_break
+                                && !prev_limit_hit =>
+                        {
+                            assert_eq!(sched.state(), SchedulerState::Waiting);
+                            assert_eq!(sched.skip_limit.count(), prev_skips.saturating_add(1));
+                            assert!(
+                                !actions.iter().any(|a| matches!(
+                                    a,
+                                    SchedulerAction::PlayChime {
+                                        kind: ChimeKind::PostBreak,
+                                        ..
+                                    }
+                                )),
+                                "accepted PreBreakSkip must not play PostBreak chime"
+                            );
+                        }
+                        SchedulerEvent::PreBreakPostpone
+                            if prev_state == SchedulerState::PreBreak
+                                && (prev_cfg.strict_break
+                                    || !prev_cfg.allow_postpone
+                                    || prev_limit_hit) =>
+                        {
+                            assert!(actions.is_empty());
+                            assert_eq!(sched.state(), SchedulerState::PreBreak);
+                        }
+                        SchedulerEvent::PreBreakPostpone
+                            if prev_state == SchedulerState::PreBreak
+                                && !prev_cfg.strict_break
+                                && prev_cfg.allow_postpone
+                                && !prev_limit_hit =>
+                        {
+                            assert_eq!(sched.state(), SchedulerState::Waiting);
+                            assert_eq!(sched.skip_limit.count(), prev_skips.saturating_add(1));
+                            assert_eq!(
+                                sched.queue.as_ref().map(|q| q.current().spec.clone()),
+                                prev_spec,
+                                "INV-Q5 violated on PreBreakPostpone"
+                            );
+                        }
+                        SchedulerEvent::PreBreakPause { .. }
+                            if prev_state == SchedulerState::PreBreak && prev_cfg.strict_break =>
+                        {
+                            assert!(actions.is_empty());
+                            assert_eq!(sched.state(), SchedulerState::PreBreak);
+                        }
+                        SchedulerEvent::PreBreakPause { .. }
+                            if prev_state == SchedulerState::PreBreak && !prev_cfg.strict_break =>
+                        {
+                            assert_eq!(sched.state(), SchedulerState::Stopped);
+                            assert_eq!(sched.skip_limit.count(), prev_skips);
+                        }
+                        SchedulerEvent::PreBreakHold { held: true }
+                            if prev_state == SchedulerState::PreBreak && prev_cfg.strict_break =>
+                        {
+                            assert!(actions.is_empty());
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            // INV-S10 liveness: advancing to next_deadline() always produces a transition or action.
+            if let Some(deadline) = sched.next_deadline() {
+                let now = clock.now_monotonic();
+                if deadline > now {
+                    clock.advance(deadline - now);
+                }
+                let before = sched.state();
+                let actions = sched.tick();
+                sched.assert_invariants();
+                assert!(
+                    !actions.is_empty() || sched.state() != before,
+                    "INV-S10 liveness violated at deadline in state {before:?}"
+                );
+            }
+        }
     }
 }

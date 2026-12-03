@@ -249,4 +249,101 @@ mod tests {
             Err(IpcCodecError::LineTooLong { .. })
         ));
     }
+
+    #[test]
+    fn ipc_codec_round_trip_and_error_classification_property()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let cmds = [
+            IpcCommand::Status,
+            IpcCommand::Enable,
+            IpcCommand::Disable { minutes: None },
+            IpcCommand::Disable { minutes: Some(0) },
+            IpcCommand::Disable {
+                minutes: Some(1440),
+            },
+            IpcCommand::TakeBreak { kind: None },
+            IpcCommand::TakeBreak {
+                kind: Some(BreakType::Short),
+            },
+            IpcCommand::TakeBreak {
+                kind: Some(BreakType::Long),
+            },
+            IpcCommand::OpenSettings,
+            IpcCommand::Restart,
+            IpcCommand::Quit,
+        ];
+        for cmd in &cmds {
+            let line = encode_line(cmd)?;
+            assert!(line.ends_with('\n'));
+            assert!(line.len() <= MAX_IPC_LINE_BYTES);
+            let decoded = decode_command(&line).map_err(|e| format!("unexpected error: {e:?}"))?;
+            assert_eq!(&decoded, cmd);
+        }
+
+        let responses = [
+            IpcResponse::Ok { message: None },
+            IpcResponse::Ok {
+                message: Some("ok".to_owned()),
+            },
+            IpcResponse::Status(StatusSnapshot {
+                state: SchedulerState::Waiting,
+                enabled: true,
+                next_break_type: Some(BreakType::Short),
+                next_break_name: Some("Blink".to_owned()),
+                seconds_until_next_break: 60,
+                consecutive_skips: 0,
+                daemon_version: Some("0.8.1".to_owned()),
+            }),
+            IpcResponse::Error {
+                code: IpcErrorCode::InvalidRequest,
+                message: "bad".to_owned(),
+            },
+        ];
+        for resp in &responses {
+            let line = encode_line(resp)?;
+            assert!(line.ends_with('\n'));
+            assert!(line.len() <= MAX_IPC_LINE_BYTES);
+            assert_eq!(&decode_response(&line)?, resp);
+        }
+
+        // Known command with invalid payload -> InvalidRequest; unknown command -> UnknownCommand.
+        assert!(matches!(
+            decode_command(r#"{"cmd":"disable","minutes":"nope"}"#),
+            Err(IpcResponse::Error {
+                code: IpcErrorCode::InvalidRequest,
+                ..
+            })
+        ));
+        assert!(matches!(
+            decode_command(r#"{"cmd":"not_a_cmd"}"#),
+            Err(IpcResponse::Error {
+                code: IpcErrorCode::UnknownCommand,
+                ..
+            })
+        ));
+
+        // Exact MAX_IPC_LINE_BYTES boundary (16384 valid, 16385 rejected), encode_line LineTooLong, and EmptyLine.
+        let prefix = r#"{"status":"ok","message":""#;
+        let suffix = "\"}\n";
+        let max_msg_len = MAX_IPC_LINE_BYTES - prefix.len() - suffix.len();
+        let exact_resp = IpcResponse::Ok {
+            message: Some("a".repeat(max_msg_len)),
+        };
+        let exact_line = encode_line(&exact_resp)?;
+        assert_eq!(exact_line.len(), MAX_IPC_LINE_BYTES);
+        assert_eq!(decode_response(&exact_line)?, exact_resp);
+
+        let too_long_resp = IpcResponse::Ok {
+            message: Some("a".repeat(max_msg_len + 1)),
+        };
+        assert!(matches!(
+            encode_line(&too_long_resp),
+            Err(IpcCodecError::LineTooLong { len, max }) if len == MAX_IPC_LINE_BYTES + 1 && max == MAX_IPC_LINE_BYTES
+        ));
+        assert!(matches!(
+            decode_response("   \n"),
+            Err(IpcCodecError::EmptyLine)
+        ));
+        Ok(())
+    }
 }

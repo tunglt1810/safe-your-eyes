@@ -34,6 +34,11 @@ impl SmartPausePolicy {
     }
 
     #[must_use]
+    pub(crate) const fn is_idle_paused(&self) -> bool {
+        self.idle_paused
+    }
+
+    #[must_use]
     pub fn evaluate_idle(
         &mut self,
         cfg: &SmartPauseConfig,
@@ -1074,5 +1079,196 @@ mod tests {
             DoNotDisturbPolicy::evaluate(&meeting_disabled, &anonymous_meeting),
             DndDecision::Allow
         );
+    }
+
+    #[test]
+    fn dnd_policy_precedence_exhaustive_over_all_4096_states() {
+        for mask in 0u32..(1 << 12) {
+            let bit = |idx: u32| (mask & (1 << idx)) != 0;
+            let enabled = bit(0);
+            let while_on_battery = bit(1);
+            let while_gaming = bit(2);
+            let while_in_meeting = bit(3);
+            let on_battery = bit(4);
+            let skip_match = bit(5);
+            let active_take_match = bit(6);
+            let meeting_take_match = bit(7);
+            let meeting_detected = bit(8);
+            let is_fullscreen = bit(9);
+            let game_detected = bit(10);
+            let system_inhibited = bit(11);
+
+            let mut take_break_windows = Vec::new();
+            if active_take_match {
+                take_break_windows.push("TakeApp".to_owned());
+            }
+            if meeting_take_match {
+                take_break_windows.push("MeetApp".to_owned());
+            }
+
+            let cfg = DoNotDisturbConfig {
+                enabled,
+                skip_break_windows: if skip_match {
+                    vec!["SkipApp".to_owned()]
+                } else {
+                    Vec::new()
+                },
+                take_break_windows,
+                while_on_battery,
+                while_gaming,
+                while_in_meeting,
+            };
+
+            let active_process_name = match (skip_match, active_take_match) {
+                (true, true) => Some("SkipApp TakeApp".to_owned()),
+                (true, false) => Some("SkipApp".to_owned()),
+                (false, true) => Some("TakeApp".to_owned()),
+                (false, false) => None,
+            };
+            let ctx = DndContext {
+                is_fullscreen,
+                active_window_class: None,
+                active_process_name,
+                active_executable_path: None,
+                on_battery,
+                system_inhibited,
+                game_detected,
+                meeting_detected,
+                // Always name the active meeting app when `meeting_detected` so `meeting_take_match`
+                // independently controls whether Step 4 (`take_break_windows`) exempts the meeting.
+                meeting_app_names: if meeting_detected {
+                    vec!["MeetApp".to_owned()]
+                } else {
+                    Vec::new()
+                },
+            };
+
+            let expected = if !(enabled || while_gaming || while_in_meeting) {
+                DndDecision::Allow
+            } else if enabled && while_on_battery && on_battery {
+                DndDecision::Suppress(DndReason::OnBattery)
+            } else if enabled && skip_match {
+                DndDecision::Suppress(DndReason::SkipWindow)
+            } else if while_in_meeting && meeting_detected && !meeting_take_match {
+                DndDecision::Suppress(DndReason::Meeting)
+            } else if active_take_match {
+                DndDecision::Allow
+            } else if enabled && is_fullscreen {
+                DndDecision::Suppress(DndReason::Fullscreen)
+            } else if while_gaming && game_detected {
+                DndDecision::Suppress(DndReason::Gaming)
+            } else if enabled && system_inhibited {
+                DndDecision::Suppress(DndReason::SystemInhibited)
+            } else {
+                DndDecision::Allow
+            };
+
+            assert_eq!(
+                DoNotDisturbPolicy::evaluate(&cfg, &ctx),
+                expected,
+                "mismatch at mask {mask:#05x}"
+            );
+        }
+    }
+
+    #[test]
+    fn policy_edge_invariants_for_gaming_smart_pause_and_skip_limit() {
+        // Gaming exclusion dominates path/window-class signals regardless of case/spaces/.exe/slashes.
+        for excluded in EXCLUDED_GAME_PROCESSES {
+            for variant in [
+                (*excluded).to_owned(),
+                format!("  {}.EXE  ", excluded.to_uppercase()),
+            ] {
+                assert!(is_excluded_game_process(Some(&variant)));
+                assert!(!is_gaming_candidate(
+                    Some("UnrealWindow"),
+                    Some(&variant),
+                    Some("C:\\Games\\SteamApps\\common\\App\\bin.exe")
+                ));
+            }
+        }
+        for seg in EXCLUDED_GAME_PATH_SEGMENTS {
+            let win_path = format!("C:{}helper.exe", seg.replace('/', "\\"));
+            assert!(!is_gaming_candidate(
+                Some("steam_app_123"),
+                Some("helper"),
+                Some(&win_path)
+            ));
+        }
+
+        // SmartPausePolicy: credit-back is strictly < short_break_interval_secs, and disabled resets.
+        let mut rng = crate::rng::SplitMix64::new(0x51A7_9A05);
+        for _ in 0..200 {
+            let short_interval = 10 + (rng.next_u64() % 120);
+            let threshold = 1 + (rng.next_u64() % 30);
+            let cfg = SmartPauseConfig {
+                enabled: true,
+                idle_threshold_secs: threshold,
+                postpone_if_active: true,
+            };
+            let mut sp = SmartPausePolicy::new();
+            let now0 = Duration::from_secs(100 + (rng.next_u64() % 500));
+            let initial_idle = Duration::from_secs(threshold + (rng.next_u64() % 40));
+            assert_eq!(
+                sp.evaluate_idle(
+                    &cfg,
+                    SchedulerState::Waiting,
+                    now0,
+                    initial_idle,
+                    short_interval
+                ),
+                SmartPauseDecision::PauseResting
+            );
+            assert!(sp.is_idle_paused());
+
+            let pause_elapsed = Duration::from_secs(rng.next_u64() % 180);
+            let decision = sp.evaluate_idle(
+                &cfg,
+                SchedulerState::Resting,
+                now0 + pause_elapsed,
+                Duration::ZERO,
+                short_interval,
+            );
+            assert!(!sp.is_idle_paused());
+            match decision {
+                SmartPauseDecision::ResumeCreditBack { credit } => {
+                    assert!(credit < Duration::from_secs(short_interval));
+                    assert_eq!(credit, initial_idle + pause_elapsed);
+                }
+                SmartPauseDecision::ResumeResetCycle => {
+                    assert!(initial_idle + pause_elapsed >= Duration::from_secs(short_interval));
+                }
+                other => {
+                    assert_eq!(other, SmartPauseDecision::ResumeResetCycle);
+                }
+            }
+
+            // Disabled config always resets idle_paused.
+            let _ = sp.evaluate_idle(
+                &cfg,
+                SchedulerState::Waiting,
+                now0,
+                initial_idle,
+                short_interval,
+            );
+            let off = SmartPauseConfig {
+                enabled: false,
+                ..cfg
+            };
+            assert_eq!(
+                sp.evaluate_idle(&off, SchedulerState::Resting, now0, Duration::ZERO, 900),
+                SmartPauseDecision::None
+            );
+            assert!(!sp.is_idle_paused());
+        }
+
+        // SkipLimitPolicy saturates at u32::MAX and resets cleanly on completion.
+        let mut limit = SkipLimitPolicy::new(u32::MAX - 1);
+        limit.record_skip();
+        assert_eq!(limit.count(), u32::MAX);
+        limit.record_postpone();
+        assert_eq!(limit.count(), u32::MAX);
+        limit.record_completed_break();
+        assert_eq!(limit.count(), 0);
     }
 }

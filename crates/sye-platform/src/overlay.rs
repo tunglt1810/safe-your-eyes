@@ -487,4 +487,38 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert!(matches!(events.first(), Some(OverlayPipeEvent::Shown)));
     }
+
+    #[test]
+    fn read_overlay_stdout_at_most_one_shown_one_outcome_and_recovers_after_oversized() {
+        let mut input = vec![b'z'; MAX_IPC_LINE_BYTES + 128];
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"kind\":\"shown\"}\n");
+        input.extend_from_slice(b"{\"kind\":\"shown\"}\n");
+        input.extend_from_slice(&vec![b'y'; MAX_IPC_LINE_BYTES + 10]);
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"kind\":\"postponed\",\"duration_secs\":300}\n");
+        input.extend_from_slice(b"{\"kind\":\"completed\"}\n");
+
+        let (tx, rx) = mpsc::channel();
+        read_overlay_stdout(input.as_slice(), &tx);
+        drop(tx);
+
+        let events: Vec<OverlayPipeEvent> = rx.into_iter().collect();
+        let shown_count = events
+            .iter()
+            .filter(|e| matches!(e, OverlayPipeEvent::Shown))
+            .count();
+        let outcome_count = events
+            .iter()
+            .filter(|e| matches!(e, OverlayPipeEvent::Outcome(_)))
+            .count();
+        assert_eq!(shown_count, 1);
+        assert_eq!(outcome_count, 1);
+        assert!(matches!(
+            events.get(1),
+            Some(OverlayPipeEvent::Outcome(OverlayOutcome::Postponed {
+                duration_secs: 300
+            }))
+        ));
+    }
 }

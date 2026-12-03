@@ -156,4 +156,36 @@ mod tests {
         let post = synthesize_chime_wav(ChimeKind::PostBreak, 80);
         assert_ne!(pre, post);
     }
+
+    #[test]
+    fn wav_exhaustive_all_256_volumes_and_both_kinds() -> Result<(), Box<dyn std::error::Error>> {
+        for kind in [ChimeKind::PreBreak, ChimeKind::PostBreak] {
+            let max_wav = synthesize_chime_wav(kind, 100);
+            let mut prev_peak: i32 = 0;
+            for vol in 0u8..=255 {
+                let wav = synthesize_chime_wav(kind, vol);
+                assert!(wav.len() > 44);
+                assert_eq!(&wav[0..4], b"RIFF");
+                assert_eq!(&wav[8..12], b"WAVE");
+                assert_eq!(read_u32_le(&wav, 4)? as usize + 8, wav.len());
+                assert_eq!(read_u32_le(&wav, 40)? as usize + 44, wav.len());
+                if vol == 0 {
+                    assert!(wav[44..].iter().all(|&b| b == 0));
+                }
+                if vol <= 100 {
+                    let mut peak: i32 = 0;
+                    for &chunk in wav[44..].as_chunks::<2>().0 {
+                        let sample = i16::from_le_bytes(chunk);
+                        assert!(sample > i16::MIN && sample < i16::MAX);
+                        peak = peak.max(i32::from(sample).abs());
+                    }
+                    assert!(peak >= prev_peak);
+                    prev_peak = peak;
+                } else {
+                    assert_eq!(wav, max_wav);
+                }
+            }
+        }
+        Ok(())
+    }
 }

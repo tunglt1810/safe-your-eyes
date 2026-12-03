@@ -166,4 +166,19 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         Ok(())
     }
+
+    #[test]
+    fn decode_rle_rgba_always_returns_exact_expected_len() {
+        let mut rng = crate::rng::SplitMix64::new(0xD3C0_DE00);
+        for _ in 0..100 {
+            let raw_len = usize::try_from(rng.next_u64() % 40).unwrap_or(0);
+            let mut raw = Vec::with_capacity(raw_len);
+            for _ in 0..raw_len {
+                raw.push(u8::try_from(rng.next_u64() % 256).unwrap_or(0));
+            }
+            let expected_len = usize::try_from(rng.next_u64() % 128).unwrap_or(0);
+            let out = decode_rle_rgba(&raw, expected_len);
+            assert_eq!(out.len(), expected_len);
+        }
+    }
 }

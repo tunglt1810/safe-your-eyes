@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use sye_core::Locale;
 use sye_core::config::{BreakType, Config};
 use sye_core::ipc::{IpcCommand, IpcErrorCode, IpcResponse};
 use sye_core::scheduler::{
@@ -13,6 +12,7 @@ use sye_core::scheduler::{
 };
 use sye_core::session::SessionState;
 use sye_core::traits::DndQueryOptions;
+use sye_core::{BreakInsightEvent, InsightsStore, LocalDate, Locale};
 #[cfg(not(feature = "msstore"))]
 use sye_core::{
     HOMEBREW_UPGRADE_COMMAND, PUBLIC_DOWNLOAD_URL, UPDATE_CHECK_INTERVAL_SECS,
@@ -54,7 +54,9 @@ struct DaemonHost<'a> {
     locale: Locale,
     config_file: &'a Path,
     session_file: &'a Path,
+    insights_file: &'a Path,
     socket_path: &'a Path,
+    insights: InsightsStore,
     event_loop: Option<&'a PlatformEventLoop>,
     notifier: OsNotifier,
     audio: OsAudioPlayer,
@@ -153,7 +155,14 @@ impl DaemonHost<'_> {
                         eprintln!("Warning: failed to persist session state: {err}");
                     }
                 }
-                SchedulerAction::RecordInsight(_) => {}
+                SchedulerAction::RecordInsight(event) => {
+                    record_daemon_insight(
+                        &mut self.insights,
+                        self.insights_file,
+                        sye_platform::local_today(),
+                        event,
+                    );
+                }
             }
         }
     }
@@ -721,12 +730,19 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
     #[cfg(not(feature = "msstore"))]
     let initial_available_update = cached_update.available_update(CURRENT_VERSION);
 
+    let (insights, insights_err) = InsightsStore::load_or_default(&paths.insights_file);
+    if let Some(err) = insights_err {
+        eprintln!("Warning: ignoring unreadable insights file ({err})");
+    }
+
     let mut host = DaemonHost {
         headless,
         locale: active_locale,
         config_file: &paths.config_file,
         session_file: &paths.session_file,
+        insights_file: &paths.insights_file,
         socket_path: &paths.socket_path,
+        insights,
         event_loop: app_loop.as_ref(),
         notifier,
         audio: OsAudioPlayer::new(),
@@ -1125,6 +1141,7 @@ fn drain_ipc_requests(
             IpcCommand::Status => {
                 let mut snapshot = scheduler.status_snapshot();
                 snapshot.daemon_version = Some(CURRENT_VERSION.to_owned());
+                snapshot.insights = Some(host.insights.summary(sye_platform::local_today()));
                 IpcResponse::Status(snapshot)
             }
             IpcCommand::Enable => {
@@ -1171,7 +1188,9 @@ fn drain_ipc_requests(
                     message: Some("Quitting".to_owned()),
                 }
             }
-            IpcCommand::ClearInsights => IpcResponse::Ok { message: None },
+            IpcCommand::ClearInsights => {
+                clear_daemon_insights(&mut host.insights, host.insights_file)
+            }
         };
 
         if loop_control != LoopControl::Continue {
@@ -1360,6 +1379,70 @@ fn spawn_restarted_daemon(paths: &AppPaths, headless: bool) -> std::io::Result<C
     })
 }
 
+fn record_daemon_insight(
+    store: &mut InsightsStore,
+    path: &Path,
+    today: LocalDate,
+    event: BreakInsightEvent,
+) {
+    store.record(today, event);
+    if let Err(err) = store.save_to_path(path) {
+        eprintln!("Warning: failed to persist insights: {err}");
+    }
+}
+
+fn clear_daemon_insights(store: &mut InsightsStore, path: &Path) -> IpcResponse {
+    let backup = store.clone();
+    store.clear();
+    match store.save_to_path(path) {
+        Ok(()) => IpcResponse::Ok {
+            message: Some("Insights cleared".to_owned()),
+        },
+        Err(err) => {
+            *store = backup;
+            IpcResponse::Error {
+                code: IpcErrorCode::InternalError,
+                message: err.to_string(),
+            }
+        }
+    }
+}
+
+pub(crate) fn clear_insights(socket_path: &Path, insights_file: &Path) -> Result<(), String> {
+    match IpcClient::send_command(socket_path, &IpcCommand::ClearInsights) {
+        Ok(IpcResponse::Ok { .. }) => Ok(()),
+        Ok(IpcResponse::Error { message, .. }) => Err(message),
+        Ok(other) => Err(format!("unexpected IPC response: {other:?}")),
+        Err(IpcError::NotRunning) => InsightsStore::default()
+            .save_to_path(insights_file)
+            .map_err(|err| err.to_string()),
+        Err(other) => Err(other.to_string()),
+    }
+}
+
+fn format_cli_today_duration(secs: u64) -> String {
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    }
+}
+
+fn format_cli_total_duration(secs: u64) -> String {
+    if secs == 0 {
+        "0m".to_owned()
+    } else if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{}m", secs / 60)
+    } else {
+        let tenths = secs.saturating_add(180) / 360;
+        format!("{}.{}h", tenths / 10, tenths % 10)
+    }
+}
+
 #[must_use]
 pub(crate) fn format_human_status(snapshot: &sye_core::scheduler::StatusSnapshot) -> String {
     let state_label = match snapshot.state {
@@ -1396,6 +1479,20 @@ pub(crate) fn format_human_status(snapshot: &sye_core::scheduler::StatusSnapshot
         _ => out.push_str("none"),
     }
     let _ = write!(out, " | Consecutive skips: {}", snapshot.consecutive_skips);
+    if let Some(ref summary) = snapshot.insights {
+        let word = if summary.today_completed == 1 {
+            "break"
+        } else {
+            "breaks"
+        };
+        let today_dur = format_cli_today_duration(summary.today_rest_secs);
+        let total_dur = format_cli_total_duration(summary.total_rest_secs);
+        let _ = write!(
+            out,
+            " | Today: {} {word} ({today_dur}) | Total rest: {total_dur}",
+            summary.today_completed
+        );
+    }
     out
 }
 
@@ -1991,5 +2088,222 @@ mod tests {
             std::path::PathBuf::from("/usr/bin/safe-your-eyes")
         );
         assert_eq!(strip_linux_deleted_exe_suffix(stripped.clone()), stripped);
+    }
+
+    #[test]
+    fn format_human_status_omits_insights_when_none() {
+        let snapshot = sye_core::scheduler::StatusSnapshot {
+            state: SchedulerState::Waiting,
+            enabled: true,
+            next_break_type: Some(BreakType::Short),
+            next_break_name: Some("Blink".to_owned()),
+            seconds_until_next_break: 42,
+            consecutive_skips: 1,
+            daemon_version: None,
+            insights: None,
+        };
+        assert_eq!(
+            format_human_status(&snapshot),
+            "Safe Your Eyes: Waiting (enabled) | Next break: short (Blink) in 42s | Consecutive skips: 1"
+        );
+    }
+
+    #[test]
+    fn format_human_status_formats_insights_singular_plural_and_duration_thresholds() {
+        let base = sye_core::scheduler::StatusSnapshot {
+            state: SchedulerState::Waiting,
+            enabled: true,
+            next_break_type: None,
+            next_break_name: None,
+            seconds_until_next_break: 0,
+            consecutive_skips: 0,
+            daemon_version: None,
+            insights: None,
+        };
+
+        let zero = sye_core::scheduler::StatusSnapshot {
+            insights: Some(sye_core::InsightsSummary::default()),
+            ..base.clone()
+        };
+        assert_eq!(
+            format_human_status(&zero),
+            "Safe Your Eyes: Waiting (enabled) | Next break: none | Consecutive skips: 0 | Today: 0 breaks (0s) | Total rest: 0m"
+        );
+
+        let singular = sye_core::scheduler::StatusSnapshot {
+            insights: Some(sye_core::InsightsSummary {
+                today_completed: 1,
+                today_rest_secs: 45,
+                total_rest_secs: 45,
+                ..sye_core::InsightsSummary::default()
+            }),
+            ..base.clone()
+        };
+        assert_eq!(
+            format_human_status(&singular),
+            "Safe Your Eyes: Waiting (enabled) | Next break: none | Consecutive skips: 0 | Today: 1 break (45s) | Total rest: 45s"
+        );
+
+        let plural_hours = sye_core::scheduler::StatusSnapshot {
+            insights: Some(sye_core::InsightsSummary {
+                today_completed: 6,
+                today_rest_secs: 135,
+                total_rest_secs: 44_640,
+                ..sye_core::InsightsSummary::default()
+            }),
+            ..base.clone()
+        };
+        assert_eq!(
+            format_human_status(&plural_hours),
+            "Safe Your Eyes: Waiting (enabled) | Next break: none | Consecutive skips: 0 | Today: 6 breaks (2m 15s) | Total rest: 12.4h"
+        );
+
+        let boundary_min = sye_core::scheduler::StatusSnapshot {
+            insights: Some(sye_core::InsightsSummary {
+                today_completed: 2,
+                today_rest_secs: 3_599,
+                total_rest_secs: 3_599,
+                ..sye_core::InsightsSummary::default()
+            }),
+            ..base.clone()
+        };
+        assert!(
+            format_human_status(&boundary_min)
+                .ends_with("| Today: 2 breaks (59m 59s) | Total rest: 59m")
+        );
+
+        let boundary_hour = sye_core::scheduler::StatusSnapshot {
+            insights: Some(sye_core::InsightsSummary {
+                today_completed: 2,
+                today_rest_secs: 3_600,
+                total_rest_secs: 3_600,
+                ..sye_core::InsightsSummary::default()
+            }),
+            ..base
+        };
+        assert!(
+            format_human_status(&boundary_hour)
+                .ends_with("| Today: 2 breaks (1h 0m) | Total rest: 1.0h")
+        );
+    }
+
+    #[test]
+    fn clear_insights_falls_back_to_direct_file_reset_when_daemon_not_running()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = WorkerTestDir::new("ci-fallback")?;
+        let sock = dir.path().join("missing.sock");
+        let insights_file = dir.path().join("insights.toml");
+
+        let mut store = sye_core::InsightsStore::default();
+        store.record(
+            sye_core::LocalDate {
+                year: 2026,
+                month: 12,
+                day: 3,
+            },
+            sye_core::BreakInsightEvent {
+                break_type: BreakType::Short,
+                outcome: sye_core::InsightOutcome::Completed,
+                rest_secs: 20,
+            },
+        );
+        store.save_to_path(&insights_file)?;
+
+        clear_insights(&sock, &insights_file)?;
+
+        let (reloaded, err) = sye_core::InsightsStore::load_or_default(&insights_file);
+        assert_eq!(err, None);
+        assert_eq!(reloaded, sye_core::InsightsStore::default());
+        Ok(())
+    }
+
+    #[test]
+    fn clear_daemon_insights_clears_and_persists_or_rolls_back_on_write_error()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = WorkerTestDir::new("ci-daemon")?;
+        let insights_file = dir.path().join("insights.toml");
+        let date = sye_core::LocalDate {
+            year: 2026,
+            month: 12,
+            day: 3,
+        };
+        let event = sye_core::BreakInsightEvent {
+            break_type: BreakType::Long,
+            outcome: sye_core::InsightOutcome::Completed,
+            rest_secs: 300,
+        };
+
+        let mut store = sye_core::InsightsStore::default();
+        store.record(date, event);
+        store.save_to_path(&insights_file)?;
+
+        let ok_resp = clear_daemon_insights(&mut store, &insights_file);
+        assert!(matches!(ok_resp, IpcResponse::Ok { .. }));
+        assert!(store.days.is_empty());
+        let (reloaded, err) = sye_core::InsightsStore::load_or_default(&insights_file);
+        assert_eq!(err, None);
+        assert!(reloaded.days.is_empty());
+
+        let mut rollback_store = sye_core::InsightsStore::default();
+        rollback_store.record(date, event);
+        let expected_before = rollback_store.clone();
+        let blocked_dir = dir.path().join("blocked-insights");
+        std::fs::create_dir_all(&blocked_dir)?;
+
+        let err_resp = clear_daemon_insights(&mut rollback_store, &blocked_dir);
+        assert!(matches!(
+            err_resp,
+            IpcResponse::Error {
+                code: IpcErrorCode::InternalError,
+                ..
+            }
+        ));
+        assert_eq!(rollback_store, expected_before);
+        Ok(())
+    }
+
+    #[test]
+    fn record_daemon_insight_updates_store_for_date_and_persists_to_disk()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = WorkerTestDir::new("rec-insight")?;
+        let insights_file = dir.path().join("insights.toml");
+        let date = sye_core::LocalDate {
+            year: 2026,
+            month: 12,
+            day: 3,
+        };
+        let mut store = sye_core::InsightsStore::default();
+
+        record_daemon_insight(
+            &mut store,
+            &insights_file,
+            date,
+            sye_core::BreakInsightEvent {
+                break_type: BreakType::Short,
+                outcome: sye_core::InsightOutcome::Completed,
+                rest_secs: 20,
+            },
+        );
+        record_daemon_insight(
+            &mut store,
+            &insights_file,
+            date,
+            sye_core::BreakInsightEvent {
+                break_type: BreakType::Long,
+                outcome: sye_core::InsightOutcome::Skipped,
+                rest_secs: 0,
+            },
+        );
+
+        let summary = store.summary(date);
+        assert_eq!(summary.today_completed, 1);
+        assert_eq!(summary.today_short_completed, 1);
+        assert_eq!(summary.today_skipped, 1);
+        assert_eq!(summary.today_rest_secs, 20);
+
+        let (reloaded, err) = sye_core::InsightsStore::load_or_default(&insights_file);
+        assert_eq!(err, None);
+        assert_eq!(reloaded, store);
+        Ok(())
     }
 }

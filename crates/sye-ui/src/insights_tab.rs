@@ -37,6 +37,7 @@ pub(crate) struct InsightsUiState {
     pub(crate) today: Signal<LocalDate>,
     pub(crate) confirming_clear: Signal<bool>,
     pub(crate) error: Signal<Option<String>>,
+    pub(crate) load_error: Signal<Option<String>>,
     insights_path: Option<PathBuf>,
     local_today: Option<LocalTodayCallback>,
     on_clear_insights: Option<ClearInsightsCallback>,
@@ -44,18 +45,17 @@ pub(crate) struct InsightsUiState {
 
 impl InsightsUiState {
     pub(crate) fn load(config: SettingsInsightsConfig) -> Self {
-        let initial_store = config
-            .insights_path
-            .as_deref()
-            .map_or_else(InsightsStore::default, |p| {
-                InsightsStore::load_or_default(p).0
-            });
+        let (initial_store, initial_load_err) = config.insights_path.as_deref().map_or_else(
+            || (InsightsStore::default(), None),
+            InsightsStore::load_or_default,
+        );
         let initial_today = resolve_today(config.local_today.as_ref());
         Self {
             store: signal(initial_store),
             today: signal(initial_today),
             confirming_clear: signal(false),
             error: signal(None),
+            load_error: signal(initial_load_err.map(|err| err.to_string())),
             insights_path: config.insights_path,
             local_today: config.local_today,
             on_clear_insights: config.on_clear_insights,
@@ -65,8 +65,9 @@ impl InsightsUiState {
     pub(crate) fn reload_data(&self) {
         self.today.set(resolve_today(self.local_today.as_ref()));
         if let Some(path) = self.insights_path.as_deref() {
-            let (loaded, _) = InsightsStore::load_or_default(path);
+            let (loaded, err) = InsightsStore::load_or_default(path);
             self.store.set(loaded);
+            self.load_error.set(err.map(|e| e.to_string()));
         }
     }
 
@@ -112,6 +113,7 @@ impl InsightsUiState {
             Ok(()) => {
                 self.store.set(InsightsStore::default());
                 self.error.set(None);
+                self.load_error.set(None);
             }
             Err(err) => {
                 self.error.set(Some(err));
@@ -562,8 +564,10 @@ fn weekly_chart_card(state: &InsightsUiState, active_locale: Memo<Locale>) -> im
 
 fn data_footer_row(state: InsightsUiState, active_locale: Memo<Locale>) -> impl IntoElement {
     let store = state.store;
+    let load_error = state.load_error;
     let confirming = state.confirming_clear;
-    let is_empty = computed(move || store.with(|s| s.days.is_empty()));
+    let is_empty =
+        computed(move || store.with(|s| s.days.is_empty()) && load_error.with(Option::is_none));
 
     let start_state = state.clone();
     let cancel_state = state.clone();
@@ -1447,6 +1451,72 @@ mod tests {
             *g = day2;
         }
         app.wait_for("04/12")?;
+        Ok(())
+    }
+
+    #[test]
+    fn nsh_headless_insights_unsupported_schema_shows_warning_and_allows_clear()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = RepoTempDir::new("unsupported-schema")?;
+        let cfg_path = dir.file("config.toml");
+        let insights_path = dir.file("insights.toml");
+        fs::write(&insights_path, "schema_version = 99\n")?;
+
+        static UNSUPPORTED_CFG: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+        {
+            let mut g = UNSUPPORTED_CFG.lock().map_err(|e| e.to_string())?;
+            *g = Some((cfg_path, insights_path.clone()));
+        }
+
+        #[component]
+        fn TestUnsupportedSchemaInsights() -> impl IntoElement {
+            let Some((cfg_path, insights_path)) =
+                UNSUPPORTED_CFG.lock().ok().and_then(|mut g| g.take())
+            else {
+                return view().into_element();
+            };
+            let vm = SettingsViewModel::load_with_locale(cfg_path, Locale::En);
+            build_settings_view_with_insights(
+                vm,
+                Arc::new(Mutex::new(None)),
+                false,
+                SettingsStatusConfig::default(),
+                SettingsInsightsConfig {
+                    insights_path: Some(insights_path),
+                    local_today: Some(Arc::new(|| ymd(2026, 12, 3))),
+                    on_clear_insights: None,
+                },
+            )
+            .into_element()
+        }
+
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(920.0), Points(680.0)),
+            ..EngineConfig::new(Root::of::<TestUnsupportedSchemaInsights>())
+        })
+        .map_err(|e| e.to_string())?;
+
+        app.wait_for("Insights")?;
+        // Banner warning should only appear when viewing Insights tab if config itself is valid.
+        assert!(!app.shows("unsupported insights schema_version 99"));
+
+        app.press("Insights")?;
+        app.wait_for("unsupported insights schema_version 99; expected 1")?;
+
+        // Clear button must remain enabled so the user can reset the unreadable/newer file.
+        app.press("Clear history")?;
+        app.wait_for("Confirm clear?")?;
+        app.press("Confirm clear?")?;
+
+        app.wait_for("Clear history")?;
+        assert!(!app.shows("unsupported insights schema_version 99; expected 1"));
+        assert!(
+            app.press("Clear history").is_err(),
+            "Clear history must disable after file has been reset to schema_version 1"
+        );
+        let (reloaded, err) = InsightsStore::load_or_default(&insights_path);
+        assert_eq!(err, None);
+        assert_eq!(reloaded, InsightsStore::default());
         Ok(())
     }
 }

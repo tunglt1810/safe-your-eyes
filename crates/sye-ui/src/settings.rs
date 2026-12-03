@@ -2282,7 +2282,14 @@ fn build_settings_view_inner(
     };
 
     let active_tab = computed(move || vm.with(|m| m.active_tab));
-    let warning_msg = computed(move || vm.with(|m| m.load_warning.clone()));
+    let warning_insights_ui = insights_ui.clone();
+    let warning_msg = computed(move || {
+        vm.with(|m| m.load_warning.clone()).or_else(|| {
+            (active_tab.get() == SettingsTab::Insights)
+                .then(|| warning_insights_ui.load_error.get())
+                .flatten()
+        })
+    });
     let error_insights_ui = insights_ui.clone();
     let error_msg = computed(move || {
         vm.with(|m| m.validation_error.clone())

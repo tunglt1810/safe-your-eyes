@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::chime::ChimeKind;
 use crate::config::{BreakType, Config, SkipLimitConfig};
 use crate::i18n::Locale;
+use crate::insights::{BreakInsightEvent, InsightOutcome, InsightsSummary};
 use crate::policies::{
     DndContext, DoNotDisturbPolicy, SkipLimitPolicy, SmartPauseDecision, SmartPausePolicy,
 };
@@ -63,6 +64,8 @@ pub struct StatusSnapshot {
     pub consecutive_skips: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daemon_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insights: Option<InsightsSummary>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +143,7 @@ pub enum SchedulerAction {
     CloseOverlay,
     UpdateTray(TraySnapshot),
     PersistSession(SessionState),
+    RecordInsight(BreakInsightEvent),
 }
 
 #[derive(Debug)]
@@ -165,6 +169,8 @@ pub struct Scheduler<C: Clock> {
     overlay_shown: bool,
     break_started_ms: u64,
     break_ends_ms: u64,
+    active_break_type: Option<BreakType>,
+    active_break_duration_secs: u64,
     resume_at_ms: Option<u64>,
     disabled_until_unix_secs: Option<u64>,
 
@@ -200,6 +206,8 @@ impl<C: Clock> Scheduler<C> {
             overlay_shown: false,
             break_started_ms: 0,
             break_ends_ms: 0,
+            active_break_type: None,
+            active_break_duration_secs: 0,
             resume_at_ms: None,
             disabled_until_unix_secs: None,
             resting_since_mono_ms: 0,
@@ -404,6 +412,7 @@ impl<C: Clock> Scheduler<C> {
             seconds_until_next_break: self.seconds_until_next_break(),
             consecutive_skips: self.skip_limit.count(),
             daemon_version: None,
+            insights: None,
         }
     }
 
@@ -773,13 +782,23 @@ impl<C: Clock> Scheduler<C> {
                 if self.config.strict_break || self.is_shortcut_locked() || limit_hit {
                     return Vec::new();
                 }
+                let break_type = self.take_active_break_type();
                 self.skip_limit.record_skip();
-                self.advance_after_skip_or_close(true)
+                let mut actions = self.advance_after_skip_or_close(true);
+                if let Some(break_type) = break_type {
+                    actions.push(SchedulerAction::RecordInsight(BreakInsightEvent {
+                        break_type,
+                        outcome: InsightOutcome::Skipped,
+                        rest_secs: 0,
+                    }));
+                }
+                actions
             }
             OverlayOutcome::Postponed { duration_secs } => {
                 if !self.config.allow_postpone || self.is_shortcut_locked() || limit_hit {
                     return Vec::new();
                 }
+                let break_type = self.take_active_break_type();
                 self.skip_limit.record_postpone();
                 let delay = if duration_secs == 0 {
                     self.config.postpone_duration_secs.max(1)
@@ -788,9 +807,19 @@ impl<C: Clock> Scheduler<C> {
                 };
                 let mut actions = vec![SchedulerAction::CloseOverlay];
                 actions.extend(self.enter_waiting_with_wait_secs(delay));
+                if let Some(break_type) = break_type {
+                    actions.push(SchedulerAction::RecordInsight(BreakInsightEvent {
+                        break_type,
+                        outcome: InsightOutcome::Postponed,
+                        rest_secs: 0,
+                    }));
+                }
                 actions
             }
-            OverlayOutcome::Closed => self.advance_after_skip_or_close(false),
+            OverlayOutcome::Closed => {
+                self.clear_active_break();
+                self.advance_after_skip_or_close(false)
+            }
         }
     }
 
@@ -825,10 +854,18 @@ impl<C: Clock> Scheduler<C> {
         let Some(delay) = self.pre_break_controls().postpone_secs else {
             return Vec::new();
         };
+        let break_type = self.queue.as_ref().map(|q| q.current().spec.break_type);
         self.skip_limit.record_postpone();
         let mut actions = Vec::new();
         self.dismiss_pre_break_notification(&mut actions);
         actions.extend(self.enter_waiting_with_wait_secs(delay.max(1)));
+        if let Some(break_type) = break_type {
+            actions.push(SchedulerAction::RecordInsight(BreakInsightEvent {
+                break_type,
+                outcome: InsightOutcome::Postponed,
+                rest_secs: 0,
+            }));
+        }
         actions
     }
 
@@ -836,10 +873,18 @@ impl<C: Clock> Scheduler<C> {
         if self.state != SchedulerState::PreBreak || !self.pre_break_controls().can_skip {
             return Vec::new();
         }
+        let break_type = self.queue.as_ref().map(|q| q.current().spec.break_type);
         self.skip_limit.record_skip();
         let mut actions = Vec::new();
         self.dismiss_pre_break_notification(&mut actions);
         actions.extend(self.advance_after_skip_or_close(false));
+        if let Some(break_type) = break_type {
+            actions.push(SchedulerAction::RecordInsight(BreakInsightEvent {
+                break_type,
+                outcome: InsightOutcome::Skipped,
+                rest_secs: 0,
+            }));
+        }
         actions
     }
 
@@ -1036,10 +1081,24 @@ impl<C: Clock> Scheduler<C> {
         }
     }
 
+    const fn clear_active_break(&mut self) {
+        self.active_break_type = None;
+        self.active_break_duration_secs = 0;
+    }
+
+    const fn take_active_break_type(&mut self) -> Option<BreakType> {
+        let break_type = self.active_break_type.take();
+        self.active_break_duration_secs = 0;
+        break_type
+    }
+
     fn push_active_state_cleanup(&mut self, actions: &mut Vec<SchedulerAction>) {
         match self.state {
             SchedulerState::PreBreak => self.dismiss_pre_break_notification(actions),
-            SchedulerState::Break => actions.push(SchedulerAction::CloseOverlay),
+            SchedulerState::Break => {
+                self.clear_active_break();
+                actions.push(SchedulerAction::CloseOverlay);
+            }
             SchedulerState::Start
             | SchedulerState::Waiting
             | SchedulerState::Stopped
@@ -1087,6 +1146,8 @@ impl<C: Clock> Scheduler<C> {
         self.overlay_shown = false;
         self.break_started_ms = now_ms;
         self.break_ends_ms = now_ms.saturating_add(self.break_duration_ms);
+        self.active_break_type = Some(spec.break_type);
+        self.active_break_duration_secs = spec.duration_secs;
 
         let skip_limit_cfg = self.effective_skip_limit();
         let limit_hit = self.skip_limit.controls_disabled(&skip_limit_cfg);
@@ -1112,11 +1173,20 @@ impl<C: Clock> Scheduler<C> {
     }
 
     fn complete_break(&mut self) -> Vec<SchedulerAction> {
+        let rest_secs = self.active_break_duration_secs;
+        let break_type = self.take_active_break_type();
         self.skip_limit.record_completed_break();
         if let Some(queue) = self.queue.as_mut() {
             queue.advance();
         }
         let mut actions = vec![SchedulerAction::CloseOverlay];
+        if let Some(break_type) = break_type {
+            actions.push(SchedulerAction::RecordInsight(BreakInsightEvent {
+                break_type,
+                outcome: InsightOutcome::Completed,
+                rest_secs,
+            }));
+        }
         if self.config.audible_alert.post_break {
             actions.push(SchedulerAction::PlayChime {
                 kind: ChimeKind::PostBreak,
@@ -2915,6 +2985,172 @@ mod tests {
         assert_eq!(sched.state(), SchedulerState::Break);
     }
 
+    fn recorded_insights(actions: &[SchedulerAction]) -> Vec<crate::insights::BreakInsightEvent> {
+        actions
+            .iter()
+            .filter_map(|a| match a {
+                SchedulerAction::RecordInsight(event) => Some(*event),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn record_insight_on_break_completion_and_manual_long_break() {
+        use crate::insights::{BreakInsightEvent, InsightOutcome};
+
+        let clock = FakeClock::default();
+        let cfg = test_config();
+        let short_dur = cfg.short_break_duration_secs;
+        let long_dur = cfg.long_break_duration_secs;
+        let mut sched = Scheduler::new(cfg, &clock, 1);
+
+        let _ = into_pre_break(&mut sched, &clock);
+        clock.advance_secs(10);
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::Break);
+
+        clock.advance_secs(short_dur);
+        let done_actions = sched.tick();
+        assert_eq!(
+            recorded_insights(&done_actions),
+            vec![BreakInsightEvent {
+                break_type: BreakType::Short,
+                outcome: InsightOutcome::Completed,
+                rest_secs: short_dur,
+            }]
+        );
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+
+        let manual_actions = sched.handle_event(SchedulerEvent::TakeBreak {
+            kind: Some(BreakType::Long),
+        });
+        assert!(recorded_insights(&manual_actions).is_empty());
+        assert_eq!(sched.state(), SchedulerState::Break);
+
+        let manual_done =
+            sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Completed));
+        assert_eq!(
+            recorded_insights(&manual_done),
+            vec![BreakInsightEvent {
+                break_type: BreakType::Long,
+                outcome: InsightOutcome::Completed,
+                rest_secs: long_dur,
+            }]
+        );
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+    }
+
+    #[test]
+    fn record_insight_on_skip_from_overlay_and_pre_break() {
+        use crate::insights::{BreakInsightEvent, InsightOutcome};
+
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+
+        let _ = into_pre_break(&mut sched, &clock);
+        let pre_skip = sched.handle_event(SchedulerEvent::PreBreakSkip);
+        assert_eq!(
+            recorded_insights(&pre_skip),
+            vec![BreakInsightEvent {
+                break_type: BreakType::Short,
+                outcome: InsightOutcome::Skipped,
+                rest_secs: 0,
+            }]
+        );
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+
+        let _ = sched.handle_event(SchedulerEvent::TakeBreak {
+            kind: Some(BreakType::Long),
+        });
+        assert_eq!(sched.state(), SchedulerState::Break);
+        clock.advance_secs(3);
+        let overlay_skip =
+            sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Skipped));
+        assert_eq!(
+            recorded_insights(&overlay_skip),
+            vec![BreakInsightEvent {
+                break_type: BreakType::Long,
+                outcome: InsightOutcome::Skipped,
+                rest_secs: 0,
+            }]
+        );
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+
+        let strict_cfg = Config {
+            strict_break: true,
+            ..test_config()
+        };
+        let mut strict_sched = Scheduler::new(strict_cfg, &clock, 1);
+        let _ = strict_sched.handle_event(SchedulerEvent::Start);
+        let _ = strict_sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+        clock.advance_secs(3);
+        let rejected =
+            strict_sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Skipped));
+        assert!(rejected.is_empty());
+        assert!(recorded_insights(&rejected).is_empty());
+    }
+
+    #[test]
+    fn record_insight_on_postpone_from_overlay_and_pre_break() {
+        use crate::insights::{BreakInsightEvent, InsightOutcome};
+
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+
+        let _ = into_pre_break(&mut sched, &clock);
+        let pre_postpone = sched.handle_event(SchedulerEvent::PreBreakPostpone);
+        assert_eq!(
+            recorded_insights(&pre_postpone),
+            vec![BreakInsightEvent {
+                break_type: BreakType::Short,
+                outcome: InsightOutcome::Postponed,
+                rest_secs: 0,
+            }]
+        );
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+
+        let _ = sched.handle_event(SchedulerEvent::TakeBreak {
+            kind: Some(BreakType::Long),
+        });
+        assert_eq!(sched.state(), SchedulerState::Break);
+        clock.advance_secs(3);
+        let overlay_postpone =
+            sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Postponed {
+                duration_secs: 120,
+            }));
+        assert_eq!(
+            recorded_insights(&overlay_postpone),
+            vec![BreakInsightEvent {
+                break_type: BreakType::Long,
+                outcome: InsightOutcome::Postponed,
+                rest_secs: 0,
+            }]
+        );
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+    }
+
+    #[test]
+    fn overlay_closed_and_disable_do_not_record_insight() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        let _ = sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+        assert_eq!(sched.state(), SchedulerState::Break);
+        let closed = sched.handle_event(SchedulerEvent::OverlayFinished(OverlayOutcome::Closed));
+        assert!(recorded_insights(&closed).is_empty());
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+
+        let _ = sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+        assert_eq!(sched.state(), SchedulerState::Break);
+        let disabled = sched.handle_event(SchedulerEvent::Disable {
+            duration_secs: None,
+        });
+        assert!(recorded_insights(&disabled).is_empty());
+        assert_eq!(sched.state(), SchedulerState::Stopped);
+    }
+
     impl<C: Clock> Scheduler<C> {
         fn assert_invariants(&self) {
             assert!(
@@ -2975,6 +3211,15 @@ mod tests {
                     "INV-S10 violated: pre_break_at_ms > next_break_at_ms"
                 );
             }
+            assert_eq!(
+                self.active_break_type.is_some(),
+                self.state == SchedulerState::Break,
+                "active_break_type must be populated iff state is Break"
+            );
+            assert!(
+                self.state == SchedulerState::Break || self.active_break_duration_secs == 0,
+                "active_break_duration_secs must be 0 outside Break"
+            );
             let status = self.status_snapshot();
             let tray = self.tray_snapshot();
             assert_eq!(status.enabled, tray.enabled);

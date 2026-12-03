@@ -23,6 +23,7 @@ pub enum IpcCommand {
     OpenSettings,
     Restart,
     Quit,
+    ClearInsights,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +85,10 @@ pub fn encode_line<T: Serialize>(msg: &T) -> Result<String, IpcCodecError> {
     Ok(json)
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "IpcResponse::Status carries InsightsSummary while decode_command preserves the wire response type"
+)]
 pub fn decode_command(line: &str) -> Result<IpcCommand, IpcResponse> {
     if line.len() > MAX_IPC_LINE_BYTES {
         return Err(IpcResponse::Error {
@@ -136,9 +141,8 @@ fn classify_command_error(trimmed: &str) -> IpcErrorCode {
         return IpcErrorCode::InvalidRequest;
     };
     match probe.cmd.as_ref() {
-        "status" | "enable" | "disable" | "take_break" | "open_settings" | "restart" | "quit" => {
-            IpcErrorCode::InvalidRequest
-        }
+        "status" | "enable" | "disable" | "take_break" | "open_settings" | "restart" | "quit"
+        | "clear_insights" => IpcErrorCode::InvalidRequest,
         _ => IpcErrorCode::UnknownCommand,
     }
 }
@@ -165,6 +169,7 @@ mod tests {
             IpcCommand::OpenSettings,
             IpcCommand::Restart,
             IpcCommand::Quit,
+            IpcCommand::ClearInsights,
         ];
 
         for cmd in commands {
@@ -190,6 +195,7 @@ mod tests {
             seconds_until_next_break: 420,
             consecutive_skips: 1,
             daemon_version: None,
+            insights: None,
         };
         let value = serde_json::to_value(&snapshot)?;
         assert_eq!(value["state"], "waiting");
@@ -199,6 +205,7 @@ mod tests {
         assert_eq!(value["seconds_until_next_break"], 420);
         assert_eq!(value["consecutive_skips"], 1);
         assert!(value.get("daemon_version").is_none());
+        assert!(value.get("insights").is_none());
 
         let line = encode_line(&IpcResponse::Status(snapshot.clone()))?;
         let decoded = decode_response(&line)?;
@@ -271,6 +278,7 @@ mod tests {
             IpcCommand::OpenSettings,
             IpcCommand::Restart,
             IpcCommand::Quit,
+            IpcCommand::ClearInsights,
         ];
         for cmd in &cmds {
             let line = encode_line(cmd)?;
@@ -293,6 +301,7 @@ mod tests {
                 seconds_until_next_break: 60,
                 consecutive_skips: 0,
                 daemon_version: Some("0.8.1".to_owned()),
+                insights: None,
             }),
             IpcResponse::Error {
                 code: IpcErrorCode::InvalidRequest,
@@ -344,6 +353,41 @@ mod tests {
             decode_response("   \n"),
             Err(IpcCodecError::EmptyLine)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn ipc_clear_insights_wire_format_and_legacy_status_snapshot_deserialization()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::insights::InsightsSummary;
+
+        let encoded = encode_line(&IpcCommand::ClearInsights)?;
+        assert_eq!(encoded, "{\"cmd\":\"clear_insights\"}\n");
+        let decoded = decode_command(&encoded)
+            .map_err(|err| format!("failed to decode clear_insights: {err:?}"))?;
+        assert_eq!(decoded, IpcCommand::ClearInsights);
+
+        let legacy_json = r#"{"state":"waiting","enabled":true,"next_break_type":"short","next_break_name":"Blink","seconds_until_next_break":420,"consecutive_skips":1}"#;
+        let legacy: StatusSnapshot = serde_json::from_str(legacy_json)?;
+        assert_eq!(legacy.insights, None);
+        assert_eq!(legacy.daemon_version, None);
+        assert_eq!(legacy.seconds_until_next_break, 420);
+
+        let with_insights = StatusSnapshot {
+            insights: Some(InsightsSummary {
+                today_completed: 3,
+                today_short_completed: 2,
+                today_long_completed: 1,
+                today_skipped: 1,
+                today_postponed: 0,
+                today_rest_secs: 330,
+                total_rest_secs: 1200,
+                total_completed: 10,
+            }),
+            ..legacy
+        };
+        let line = encode_line(&IpcResponse::Status(with_insights.clone()))?;
+        assert_eq!(decode_response(&line)?, IpcResponse::Status(with_insights));
         Ok(())
     }
 }

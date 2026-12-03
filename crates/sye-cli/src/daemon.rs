@@ -153,6 +153,7 @@ impl DaemonHost<'_> {
                         eprintln!("Warning: failed to persist session state: {err}");
                     }
                 }
+                SchedulerAction::RecordInsight(_) => {}
             }
         }
     }
@@ -1170,6 +1171,7 @@ fn drain_ipc_requests(
                     message: Some("Quitting".to_owned()),
                 }
             }
+            IpcCommand::ClearInsights => IpcResponse::Ok { message: None },
         };
 
         if loop_control != LoopControl::Continue {
@@ -1532,6 +1534,7 @@ mod tests {
             seconds_until_next_break: 60,
             consecutive_skips: 0,
             daemon_version: None,
+            insights: None,
         };
         assert!(should_replace_running_daemon(&base, "0.5.0"));
         assert!(should_replace_running_daemon(
@@ -1636,6 +1639,7 @@ mod tests {
                             seconds_until_next_break: 60,
                             consecutive_skips: 0,
                             daemon_version: None,
+                            insights: None,
                         })
                     }
                     IpcCommand::Quit => {
@@ -1675,6 +1679,7 @@ mod tests {
                             seconds_until_next_break: 60,
                             consecutive_skips: 0,
                             daemon_version: Some("0.5.0".to_owned()),
+                            insights: None,
                         })
                     }
                     _ => IpcResponse::Ok { message: None },
@@ -1949,6 +1954,7 @@ mod tests {
                 seconds_until_next_break: 0,
                 consecutive_skips: 0,
                 daemon_version: Some(CURRENT_VERSION.to_owned()),
+                insights: None,
             };
             assert!(!should_replace_running_daemon(&same_ver, CURRENT_VERSION));
 

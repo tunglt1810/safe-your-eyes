@@ -4944,6 +4944,7 @@ mod tests {
             seconds_until_next_break: 872,
             consecutive_skips: 0,
             daemon_version: None,
+            insights: None,
         };
         assert_eq!(
             format_countdown_pill(&base, Locale::En),
@@ -5116,6 +5117,7 @@ mod tests {
             seconds_until_next_break: 872,
             consecutive_skips: 0,
             daemon_version: None,
+            insights: None,
         };
         let polled_snapshot: Arc<Mutex<Option<StatusSnapshot>>> =
             Arc::new(Mutex::new(Some(StatusSnapshot {

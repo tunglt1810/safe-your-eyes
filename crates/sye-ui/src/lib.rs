@@ -1,4 +1,5 @@
 mod i18n;
+mod insights_tab;
 mod monitors;
 mod overlay;
 mod settings;
@@ -8,6 +9,8 @@ mod ui;
 use std::fmt;
 
 pub use sye_core::scheduler::{OverlayOutcome, OverlayRequest};
+
+pub use insights_tab::{ClearInsightsCallback, LocalTodayCallback, SettingsInsightsConfig};
 
 pub use monitors::{
     MonitorRect, OverlayViewportPlan, detect_monitors, parse_xrandr_monitors,

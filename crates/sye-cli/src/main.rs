@@ -277,6 +277,7 @@ fn run_settings_and_sync_autostart(paths: &AppPaths) -> ExitCode {
         theme_hooks,
         update_config,
         status_config,
+        sye_ui::SettingsInsightsConfig::default(),
         Some(on_send_feedback),
         on_window_ready,
         system_locale,

@@ -24,6 +24,7 @@ use crate::i18n::{
 };
 #[cfg(not(feature = "msstore"))]
 use crate::i18n::{UpdateStatusMessage, format_homebrew_upgrade_hint};
+use crate::insights_tab::{InsightsUiState, SettingsInsightsConfig, insights_section};
 use crate::overlay::format_mm_ss;
 #[cfg(not(feature = "msstore"))]
 use crate::theme::DOWNLOAD_PAGE_URL;
@@ -56,11 +57,28 @@ pub enum SettingsTab {
     Timing,
     Policies,
     Exercises,
+    Insights,
     About,
 }
 
 impl SettingsTab {
-    const ALL: [Self; 4] = [Self::Timing, Self::Policies, Self::Exercises, Self::About];
+    const ALL: [Self; 5] = [
+        Self::Timing,
+        Self::Policies,
+        Self::Exercises,
+        Self::Insights,
+        Self::About,
+    ];
+
+    const fn index(self) -> u8 {
+        match self {
+            Self::Timing => 0,
+            Self::Policies => 1,
+            Self::Exercises => 2,
+            Self::Insights => 3,
+            Self::About => 4,
+        }
+    }
 
     const fn label(self, locale: Locale) -> &'static str {
         let copy = ui_text(locale);
@@ -68,6 +86,7 @@ impl SettingsTab {
             Self::Timing => copy.tab_timing,
             Self::Policies => copy.tab_policies,
             Self::Exercises => copy.tab_exercises,
+            Self::Insights => copy.tab_insights,
             Self::About => copy.tab_about,
         }
     }
@@ -539,6 +558,7 @@ struct SettingsLaunch {
     theme_hooks: ThemeTransitionHooks,
     update_config: SettingsUpdateConfig,
     status_config: SettingsStatusConfig,
+    insights_config: SettingsInsightsConfig,
     on_send_feedback: Option<FeedbackCallback>,
     on_window_ready: Option<WindowReadyCallback>,
 }
@@ -2102,6 +2122,29 @@ pub(crate) fn build_settings_view_with_hooks(
         theme_hooks,
         update_config,
         status_config,
+        SettingsInsightsConfig::default(),
+        None,
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn build_settings_view_with_insights(
+    initial_vm: SettingsViewModel,
+    outcome_sink: Arc<Mutex<Option<SettingsOutcome>>>,
+    quit_on_finish: bool,
+    status_config: SettingsStatusConfig,
+    insights_config: SettingsInsightsConfig,
+) -> impl IntoElement {
+    build_settings_view_inner(
+        initial_vm,
+        outcome_sink,
+        quit_on_finish,
+        None,
+        ThemeTransitionHooks::default(),
+        SettingsUpdateConfig::default(),
+        status_config,
+        insights_config,
         None,
         None,
     )
@@ -2119,6 +2162,7 @@ fn build_settings_view_inner(
     theme_hooks: ThemeTransitionHooks,
     update_config: SettingsUpdateConfig,
     status_config: SettingsStatusConfig,
+    insights_config: SettingsInsightsConfig,
     on_send_feedback: Option<FeedbackCallback>,
     window_locale: Option<Signal<Locale>>,
 ) -> impl IntoElement {
@@ -2153,9 +2197,11 @@ fn build_settings_view_inner(
         });
     }
 
+    let insights_ui = InsightsUiState::load(insights_config);
     let poll_immediately = status_config.initial_status.is_none();
     let live_status = signal(status_config.initial_status);
     if let Some(poll_status) = status_config.on_poll_status {
+        let poll_insights_ui = insights_ui.clone();
         let (tx, rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let _ = std::thread::Builder::new()
@@ -2189,7 +2235,13 @@ fn build_settings_view_inner(
             if let Some(next) = latest
                 && live_status.get_untracked() != next
             {
+                let prev_insights = live_status
+                    .with_untracked(|s| s.as_ref().and_then(|snap| snap.insights.clone()));
+                let next_insights = next.as_ref().and_then(|snap| snap.insights.clone());
                 live_status.set(next);
+                if next_insights.is_some() && next_insights != prev_insights {
+                    poll_insights_ui.reload_data();
+                }
             }
         });
     }
@@ -2226,12 +2278,17 @@ fn build_settings_view_inner(
 
     let active_tab = computed(move || vm.with(|m| m.active_tab));
     let warning_msg = computed(move || vm.with(|m| m.load_warning.clone()));
-    let error_msg = computed(move || vm.with(|m| m.validation_error.clone()));
+    let error_insights_ui = insights_ui.clone();
+    let error_msg = computed(move || {
+        vm.with(|m| m.validation_error.clone())
+            .or_else(|| error_insights_ui.error.get())
+    });
     let is_modified = computed(move || vm.with(SettingsViewModel::is_modified_from_defaults));
 
     let highlight_scale = animated_value(1.0);
     let form_scroll_ref = element_ref();
     let prev_tab = Cell::new(None::<SettingsTab>);
+    let tab_effect_insights_ui = insights_ui.clone();
 
     effect(move || {
         let current = active_tab.get();
@@ -2239,6 +2296,11 @@ fn build_settings_view_inner(
         if let Some(prev) = previous
             && prev != current
         {
+            if current == SettingsTab::Insights {
+                tab_effect_insights_ui.on_tab_activated();
+            } else if prev == SettingsTab::Insights {
+                tab_effect_insights_ui.clear_transient();
+            }
             form_scroll_ref.scroll_to(point(px(0.0), px(0.0)), false);
             if !reduce_motion() {
                 highlight_scale.set(0.0);
@@ -2284,22 +2346,22 @@ fn build_settings_view_inner(
     let about_sink = Arc::clone(&outcome_sink);
     let reset_sink = outcome_sink;
 
-    let tab_index = move || match active_tab.get() {
-        SettingsTab::Timing => 0,
-        SettingsTab::Policies => 1,
-        SettingsTab::Exercises => 2,
-        SettingsTab::About => 3,
-    };
+    let tab_index = move || active_tab.get().index();
 
     let mut sidebar_nav = view()
         .relative()
         .gap_1()
         .child(sidebar_nav_indicator(tab_index));
     for tab in SettingsTab::ALL {
+        let nav_insights_ui = insights_ui.clone();
         sidebar_nav = sidebar_nav.child(sidebar_nav_item(
             move || tab.label(active_locale.get()),
             move || active_tab.get() == tab,
             move || {
+                let already_selected = vm.with_untracked(|m| m.active_tab == tab);
+                if already_selected && tab == SettingsTab::Insights {
+                    nav_insights_ui.on_tab_activated();
+                }
                 vm.update(|m| {
                     if m.active_tab != tab {
                         has_switched_tab.set(true);
@@ -2630,6 +2692,16 @@ fn build_settings_view_inner(
                     },
                 ))
                 .child(when(
+                    move || active_tab.get() == SettingsTab::Insights,
+                    move || {
+                        insights_section(
+                            insights_ui.clone(),
+                            active_locale,
+                            has_switched_tab.get_untracked(),
+                        )
+                    },
+                ))
+                .child(when(
                     move || active_tab.get() == SettingsTab::About,
                     move || {
                         #[cfg(feature = "msstore")]
@@ -2824,6 +2896,7 @@ fn SettingsRoot() -> impl IntoElement {
                     launch.theme_hooks,
                     launch.update_config,
                     launch.status_config,
+                    launch.insights_config,
                     launch.on_send_feedback,
                     Some(window_locale),
                 )
@@ -2853,6 +2926,7 @@ pub fn run_settings_with_hooks(
     theme_hooks: ThemeTransitionHooks,
     update_config: SettingsUpdateConfig,
     status_config: SettingsStatusConfig,
+    insights_config: SettingsInsightsConfig,
     on_send_feedback: Option<FeedbackCallback>,
     on_window_ready: Option<WindowReadyCallback>,
     system_locale: Locale,
@@ -2875,6 +2949,7 @@ pub fn run_settings_with_hooks(
         theme_hooks,
         update_config,
         status_config,
+        insights_config,
         on_send_feedback,
         on_window_ready,
     });
@@ -2946,6 +3021,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.path);
         }
+    }
+
+    #[test]
+    fn settings_tab_order_and_indices_include_insights_at_index_3() {
+        assert_eq!(
+            SettingsTab::ALL,
+            [
+                SettingsTab::Timing,
+                SettingsTab::Policies,
+                SettingsTab::Exercises,
+                SettingsTab::Insights,
+                SettingsTab::About,
+            ]
+        );
+        assert_eq!(SettingsTab::Timing.index(), 0);
+        assert_eq!(SettingsTab::Policies.index(), 1);
+        assert_eq!(SettingsTab::Exercises.index(), 2);
+        assert_eq!(SettingsTab::Insights.index(), 3);
+        assert_eq!(SettingsTab::About.index(), 4);
+        assert_eq!(SettingsTab::Insights.label(Locale::En), "Insights");
+        assert_eq!(SettingsTab::Insights.label(Locale::Vi), "Thống kê");
     }
 
     #[test]
@@ -4144,6 +4240,7 @@ mod tests {
                 ThemeTransitionHooks::default(),
                 SettingsUpdateConfig::default(),
                 SettingsStatusConfig::default(),
+                SettingsInsightsConfig::default(),
                 Some(Arc::new(|message, contact, _| {
                     let mut sent = SENT.lock().map_err(|_| FeedbackError::Failed)?;
                     sent.push((message.to_owned(), contact.to_owned()));
@@ -5278,6 +5375,7 @@ mod tests {
                 theme_hooks: ThemeTransitionHooks::default(),
                 update_config: SettingsUpdateConfig::default(),
                 status_config: SettingsStatusConfig::default(),
+                insights_config: SettingsInsightsConfig::default(),
                 on_send_feedback: None,
                 on_window_ready: Some(Arc::new(move || {
                     ready_counter.fetch_add(1, Ordering::SeqCst);

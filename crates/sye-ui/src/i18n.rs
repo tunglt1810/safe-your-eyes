@@ -11,6 +11,7 @@ pub(crate) struct UiText {
     pub tab_timing: &'static str,
     pub tab_policies: &'static str,
     pub tab_exercises: &'static str,
+    pub tab_insights: &'static str,
     pub tab_about: &'static str,
 
     pub kpi_short_break: &'static str,
@@ -113,6 +114,17 @@ pub(crate) struct UiText {
     pub autosave_note: &'static str,
     pub reset_to_defaults: &'static str,
 
+    pub insights_today_label: &'static str,
+    pub insights_no_breaks_today: &'static str,
+    pub insights_total_label: &'static str,
+    pub insights_last_7_days_title: &'static str,
+    pub insights_last_7_days_caption: &'static str,
+    pub insights_empty_history: &'static str,
+    pub insights_privacy_note: &'static str,
+    pub insights_clear_history: &'static str,
+    pub insights_clear_cancel: &'static str,
+    pub insights_clear_confirm: &'static str,
+
     pub countdown_disabled: &'static str,
     pub countdown_disabled_a11y: &'static str,
     pub countdown_short: &'static str,
@@ -149,6 +161,7 @@ const EN_TEXT: UiText = UiText {
     tab_timing: "Timing",
     tab_policies: "Policies",
     tab_exercises: "Exercises",
+    tab_insights: "Insights",
     tab_about: "About & Support",
 
     kpi_short_break: "Short Break",
@@ -251,6 +264,17 @@ const EN_TEXT: UiText = UiText {
     autosave_note: "Changes are saved automatically",
     reset_to_defaults: "Reset to defaults",
 
+    insights_today_label: "Today",
+    insights_no_breaks_today: "No breaks completed yet",
+    insights_total_label: "Total eye rest time",
+    insights_last_7_days_title: "Last 7 days",
+    insights_last_7_days_caption: "Completed breaks per day",
+    insights_empty_history: "No break history yet. Complete a break to start recording locally.",
+    insights_privacy_note: "Stored locally on this device only. Nothing is sent anywhere.",
+    insights_clear_history: "Clear history",
+    insights_clear_cancel: "Cancel",
+    insights_clear_confirm: "Confirm clear?",
+
     countdown_disabled: "Disabled",
     countdown_disabled_a11y: "Break timer disabled",
     countdown_short: "Short",
@@ -287,6 +311,7 @@ const VI_TEXT: UiText = UiText {
     tab_timing: "Thời gian",
     tab_policies: "Chính sách",
     tab_exercises: "Bài tập",
+    tab_insights: "Thống kê",
     tab_about: "Thông tin & Ủng hộ",
 
     kpi_short_break: "Nghỉ ngắn",
@@ -388,6 +413,17 @@ const VI_TEXT: UiText = UiText {
 
     autosave_note: "Mọi thay đổi được tự động lưu",
     reset_to_defaults: "Khôi phục mặc định",
+
+    insights_today_label: "Hôm nay",
+    insights_no_breaks_today: "Chưa có lần nghỉ nào",
+    insights_total_label: "Tổng thời gian nghỉ mắt",
+    insights_last_7_days_title: "7 ngày gần nhất",
+    insights_last_7_days_caption: "Số lượt nghỉ hoàn thành mỗi ngày",
+    insights_empty_history: "Chưa có dữ liệu nghỉ nào. Hoàn thành một lần nghỉ để bắt đầu ghi nhận.",
+    insights_privacy_note: "Lưu hoàn toàn cục bộ trên máy, không gửi đi đâu.",
+    insights_clear_history: "Xóa lịch sử",
+    insights_clear_cancel: "Hủy",
+    insights_clear_confirm: "Xác nhận xóa?",
 
     countdown_disabled: "Đang tắt",
     countdown_disabled_a11y: "Bộ hẹn giờ nghỉ đang tắt",

@@ -905,36 +905,75 @@ pub(crate) fn build_support_qr_matrix() -> Option<&'static (usize, Box<[bool]>)>
         .as_ref()
 }
 
-pub(crate) fn support_qr_card(label: impl IntoReactive<SharedString>) -> impl IntoElement {
-    let qr_bg = rgb(0xFFFEF7);
-    let qr_fg = rgb(0x261101);
-    let module_px = 2.5_f32;
+const QR_PX_PER_MODULE: usize = 5;
+const QR_BG_HEX: u32 = 0xFFFEF7;
+const QR_FG_HEX: u32 = 0x261101;
 
-    let mut grid = view().gap(px(0.0));
-    if let Some((width, modules)) = build_support_qr_matrix() {
-        for row_modules in modules.chunks_exact(*width) {
-            let mut row = view().flex_row().gap(px(0.0));
-            for &is_dark in row_modules {
-                row = row.child(view().w(px(module_px)).h(px(module_px)).bg(if is_dark {
-                    qr_fg
-                } else {
-                    qr_bg
-                }));
+const fn hex_to_rgba(hex: u32) -> [u8; 4] {
+    [
+        ((hex >> 16) & 0xFF) as u8,
+        ((hex >> 8) & 0xFF) as u8,
+        (hex & 0xFF) as u8,
+        u8::MAX,
+    ]
+}
+
+pub(crate) fn support_qr_rgba() -> Option<&'static (u32, Arc<[u8]>)> {
+    static RGBA: OnceLock<Option<(u32, Arc<[u8]>)>> = OnceLock::new();
+    RGBA.get_or_init(|| {
+        let (width, modules) = build_support_qr_matrix()?;
+        let side_usize = width.checked_mul(QR_PX_PER_MODULE)?;
+        let side = u32::try_from(side_usize).ok()?;
+        let total_bytes = side_usize.checked_mul(side_usize)?.checked_mul(4)?;
+        let fg = hex_to_rgba(QR_FG_HEX);
+        let bg = hex_to_rgba(QR_BG_HEX);
+        let mut pixels = vec![0u8; total_bytes];
+
+        for (r, row_modules) in modules.chunks_exact(*width).enumerate() {
+            for (c, &is_dark) in row_modules.iter().enumerate() {
+                let color = if is_dark { fg } else { bg };
+                let y0 = r * QR_PX_PER_MODULE;
+                let x0 = c * QR_PX_PER_MODULE;
+                for dy in 0..QR_PX_PER_MODULE {
+                    let row_start = ((y0 + dy) * side_usize + x0) * 4;
+                    for dx in 0..QR_PX_PER_MODULE {
+                        let idx = row_start + dx * 4;
+                        pixels[idx..idx + 4].copy_from_slice(&color);
+                    }
+                }
             }
-            grid = grid.child(row);
         }
-    }
 
-    view()
+        Some((side, Arc::from(pixels)))
+    })
+    .as_ref()
+}
+
+pub(crate) fn support_qr_card(label: impl IntoReactive<SharedString>) -> impl IntoElement {
+    let module_px = 2.5_f32;
+    let card = view()
         .accessible(true)
         .label(label)
         .flex_shrink_0()
         .p_2()
         .rounded(radii::CONTAINER)
-        .bg(qr_bg)
+        .bg(rgb(QR_BG_HEX))
         .border_1()
-        .border_color(colors::BORDER_EMPHASIZED)
-        .child(grid)
+        .border_color(colors::BORDER_EMPHASIZED);
+
+    if let Some((side, pixels)) = support_qr_rgba() {
+        let display_pt = (*side as f32 / QR_PX_PER_MODULE as f32) * module_px;
+        card.child(
+            image(
+                ImageSrc::rgba(*side, *side, Arc::clone(pixels))
+                    .size(Size::new(px(display_pt), px(display_pt))),
+            )
+            .w(px(display_pt))
+            .h(px(display_pt)),
+        )
+    } else {
+        card.child(view())
+    }
 }
 
 #[cfg(test)]
@@ -952,6 +991,50 @@ mod tests {
             );
             assert_eq!(modules.len(), *width * *width);
             assert_eq!(modules.first().copied(), Some(true));
+        }
+    }
+
+    #[test]
+    fn support_qr_rgba_scales_matrix_to_exact_pixels() {
+        let matrix = build_support_qr_matrix();
+        let rgba = support_qr_rgba();
+        assert!(matrix.is_some());
+        assert!(rgba.is_some());
+        let (Some((width, modules)), Some((side, pixels))) = (matrix, rgba) else {
+            return;
+        };
+
+        let side_usize = *side as usize;
+        assert_eq!(side_usize, *width * QR_PX_PER_MODULE);
+        assert_eq!(pixels.len(), side_usize * side_usize * 4);
+
+        let dark = hex_to_rgba(QR_FG_HEX);
+        let light = hex_to_rgba(QR_BG_HEX);
+        let pixel_at = |px_x: usize, px_y: usize| -> &[u8] {
+            let off = (px_y * side_usize + px_x) * 4;
+            &pixels[off..off + 4]
+        };
+
+        // Top-left finder corner is dark; module (0, 7) is its light separator in the QR standard.
+        assert_eq!(pixel_at(0, 0), dark);
+        assert_eq!(pixel_at(7 * QR_PX_PER_MODULE, 0), light);
+
+        for (r, c) in [
+            (0, 0),
+            (0, 7),
+            (3, 3),
+            (*width / 2, *width / 3),
+            (*width - 1, *width - 1),
+        ] {
+            let expected = if modules[r * *width + c] { dark } else { light };
+            for dy in 0..QR_PX_PER_MODULE {
+                for dx in 0..QR_PX_PER_MODULE {
+                    assert_eq!(
+                        pixel_at(c * QR_PX_PER_MODULE + dx, r * QR_PX_PER_MODULE + dy),
+                        expected
+                    );
+                }
+            }
         }
     }
 

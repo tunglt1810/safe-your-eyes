@@ -2,6 +2,16 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Upgrade Native Shell (`nsh`) to `0.8.1`.
+
+### Fixed
+
+- Settings: open the About & Support tab without a delay by rendering the support QR code as one image instead of one view per module.
+
 ## [0.9.0] - 2026-12-04
 
 ### Added

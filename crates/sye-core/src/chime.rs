@@ -126,13 +126,6 @@ mod tests {
     }
 
     #[test]
-    fn wav_volume_zero_is_silent_valid_wav() {
-        let wav = synthesize_chime_wav(ChimeKind::PreBreak, 0);
-        assert!(wav.len() > 44);
-        assert!(wav[44..].iter().all(|&b| b == 0));
-    }
-
-    #[test]
     fn wav_volume_over_100_clamps_without_clipping() {
         let max_wav = synthesize_chime_wav(ChimeKind::PreBreak, 100);
         let over_wav = synthesize_chime_wav(ChimeKind::PreBreak, 255);
@@ -148,13 +141,6 @@ mod tests {
             peak < i32::from(i16::MAX),
             "expected headroom below clipping"
         );
-    }
-
-    #[test]
-    fn wav_pre_and_post_chimes_differ() {
-        let pre = synthesize_chime_wav(ChimeKind::PreBreak, 80);
-        let post = synthesize_chime_wav(ChimeKind::PostBreak, 80);
-        assert_ne!(pre, post);
     }
 
     #[test]

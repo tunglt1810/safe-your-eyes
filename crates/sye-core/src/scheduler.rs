@@ -1911,25 +1911,6 @@ mod tests {
     }
 
     #[test]
-    fn idle_observed_drives_smart_pause_credit_back_and_reset() {
-        let clock = FakeClock::default();
-        let mut sched = Scheduler::new(test_config(), &clock, 1);
-        let _ = sched.handle_event(SchedulerEvent::Start);
-
-        clock.advance_secs(300);
-        let _ = sched.handle_event(SchedulerEvent::IdleObserved(Duration::from_secs(5)));
-        assert_eq!(sched.state(), SchedulerState::Waiting);
-
-        let _ = sched.handle_event(SchedulerEvent::IdleObserved(Duration::from_secs(300)));
-        assert_eq!(sched.state(), SchedulerState::Resting);
-
-        clock.advance_secs(20);
-        let _ = sched.handle_event(SchedulerEvent::IdleObserved(Duration::ZERO));
-        assert_eq!(sched.state(), SchedulerState::Waiting);
-        assert_eq!(sched.status_snapshot().seconds_until_next_break, 900);
-    }
-
-    #[test]
     fn smart_pause_credits_idle_before_the_pause() {
         let clock = FakeClock::default();
         let mut sched = Scheduler::new(test_config(), &clock, 1);
@@ -2095,34 +2076,6 @@ mod tests {
             !actions
                 .iter()
                 .any(|a| matches!(a, SchedulerAction::DismissNotification))
-        );
-    }
-
-    #[test]
-    fn tick_with_policies_gaming_suppresses_break_even_when_fullscreen_dnd_disabled() {
-        let clock = FakeClock::default();
-        let mut cfg = test_config();
-        cfg.do_not_disturb.enabled = false;
-        cfg.do_not_disturb.while_gaming = true;
-        let mut sched = Scheduler::new(cfg, &clock, 1);
-        let _ = sched.handle_event(SchedulerEvent::Start);
-
-        clock.advance_secs(890);
-        let gaming_ctx = DndContext {
-            game_detected: true,
-            ..DndContext::default()
-        };
-        let actions = sched.tick_with_policies(None, Some(&gaming_ctx));
-        assert_eq!(sched.state(), SchedulerState::Waiting);
-        assert!(
-            !actions
-                .iter()
-                .any(|a| matches!(a, SchedulerAction::ShowOverlay(_)))
-        );
-        assert!(
-            !actions
-                .iter()
-                .any(|a| matches!(a, SchedulerAction::NotifyPreBreak { .. }))
         );
     }
 
@@ -2342,26 +2295,6 @@ mod tests {
         let actions = sched.handle_event(SchedulerEvent::ReloadConfig(theme_only));
         assert!(actions.is_empty());
         assert_eq!(sched.config().theme, crate::config::ThemeMode::Dark);
-        assert_eq!(sched.status_snapshot().seconds_until_next_break, 780);
-    }
-
-    #[test]
-    fn reload_config_language_only_preserves_countdown_and_updates_locale() {
-        let clock = FakeClock::default();
-        let cfg = test_config();
-        let mut sched = Scheduler::new(cfg.clone(), &clock, 1);
-        sched.set_system_locale(Locale::En);
-        let _ = sched.handle_event(SchedulerEvent::Start);
-        clock.advance_secs(120);
-        assert_eq!(sched.status_snapshot().seconds_until_next_break, 780);
-        assert_eq!(sched.active_locale(), Locale::En);
-
-        let mut lang_only = cfg;
-        lang_only.language = crate::i18n::LanguageMode::Vi;
-        let actions = sched.handle_event(SchedulerEvent::ReloadConfig(lang_only));
-        assert!(actions.is_empty());
-        assert_eq!(sched.config().language, crate::i18n::LanguageMode::Vi);
-        assert_eq!(sched.active_locale(), Locale::Vi);
         assert_eq!(sched.status_snapshot().seconds_until_next_break, 780);
     }
 

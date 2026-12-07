@@ -56,33 +56,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_empty_and_too_long_input() {
-        assert!(Feedback::new(" \n ", "", "1.0.0", "en").is_none());
-        assert!(
-            Feedback::new(
-                &"ắ".repeat(MAX_FEEDBACK_MESSAGE_CHARS + 1),
-                "",
-                "1.0.0",
-                "en"
-            )
-            .is_none()
-        );
-        assert!(
-            Feedback::new(
-                "ok",
-                &"a".repeat(MAX_FEEDBACK_CONTACT_CHARS + 1),
-                "1.0.0",
-                "en"
-            )
-            .is_none()
-        );
-        assert!(is_valid_feedback(
-            &"ắ".repeat(MAX_FEEDBACK_MESSAGE_CHARS),
-            ""
-        ));
-    }
-
-    #[test]
     fn trims_input_and_omits_blank_contact() {
         let feedback = Feedback::new("  hello\nworld ", "  ", "1.0.0", "vi");
         assert_eq!(

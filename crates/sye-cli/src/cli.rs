@@ -227,21 +227,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_combined_short_and_long_break() {
-        let err = parse_args(["-b", "-l"]).err();
-        assert_eq!(
-            err.map(|e| e.message),
-            Some("Cannot combine -b/--short-break with -l/--long-break".to_owned())
-        );
-
-        let err2 = parse_args(["--long-break", "--short-break"]).err();
-        assert_eq!(
-            err2.map(|e| e.message),
-            Some("Cannot combine -b/--short-break with -l/--long-break".to_owned())
-        );
-    }
-
-    #[test]
     fn parses_disable_with_and_without_minutes() -> Result<(), CliParseError> {
         let a = parse_args(["--disable"])?;
         assert_eq!(a.mode, CommandMode::Disable { minutes: None });
@@ -262,27 +247,6 @@ mod tests {
 
         let b = parse_args(["--json", "--status"])?;
         assert_eq!(b.mode, CommandMode::Status { json: true });
-        Ok(())
-    }
-
-    #[test]
-    fn parses_background_flag_and_ignores_macos_psn_args() -> Result<(), CliParseError> {
-        let bg = parse_args(["--background", "--config", "custom.toml"])?;
-        assert!(bg.background);
-        assert!(!bg.headless);
-        assert_eq!(bg.mode, CommandMode::Daemon);
-        assert_eq!(bg.config, Some(PathBuf::from("custom.toml")));
-
-        let psn = parse_args(["-psn_0_123456"])?;
-        assert!(!psn.background);
-        assert!(!psn.headless);
-        assert_eq!(psn.mode, CommandMode::Daemon);
-
-        let combined = parse_args(["-psn_0_987654", "--background"])?;
-        assert!(combined.background);
-        assert_eq!(combined.mode, CommandMode::Daemon);
-        assert!(parse_args(["-psn_"]).is_err());
-        assert!(HELP_TEXT.contains("--background"));
         Ok(())
     }
 

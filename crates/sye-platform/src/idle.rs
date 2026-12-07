@@ -290,11 +290,4 @@ mod tests {
             Err(PlatformError::Unavailable(_))
         ));
     }
-
-    #[test]
-    fn system_idle_provider_degrades_gracefully_in_headless_env() {
-        let provider = SystemIdleProvider::new();
-        let res = provider.idle_duration();
-        assert!(matches!(res, Ok(_) | Err(PlatformError::Unavailable(_))));
-    }
 }

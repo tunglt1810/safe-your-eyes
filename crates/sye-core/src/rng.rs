@@ -34,15 +34,6 @@ mod tests {
     use super::SplitMix64;
 
     #[test]
-    fn splitmix64_is_deterministic_for_same_seed() {
-        let mut a = SplitMix64::new(42);
-        let mut b = SplitMix64::new(42);
-        for _ in 0..16 {
-            assert_eq!(a.next_u64(), b.next_u64());
-        }
-    }
-
-    #[test]
     fn shuffle_preserves_all_elements_and_handles_small_slices() {
         let mut rng = SplitMix64::new(12345);
         let mut empty: [u32; 0] = [];

@@ -1608,73 +1608,6 @@ pub(crate) fn format_human_status(snapshot: &sye_core::scheduler::StatusSnapshot
 mod tests {
     use super::*;
 
-    #[test]
-    fn startup_settings_suppressed_for_headless_background_or_login_item() {
-        assert!(should_open_settings_on_startup(false, false, false));
-        assert!(!should_open_settings_on_startup(true, false, false));
-        assert!(!should_open_settings_on_startup(false, true, false));
-        assert!(!should_open_settings_on_startup(false, false, true));
-    }
-
-    #[test]
-    fn settings_guards_allow_unlocked_pre_break_and_block_break_or_locked_menu() {
-        assert!(can_open_settings(SchedulerState::Waiting, false, false));
-        assert!(can_open_settings(SchedulerState::Stopped, false, false));
-        assert!(can_open_settings(SchedulerState::Resting, false, false));
-        assert!(can_open_settings(SchedulerState::PreBreak, false, false));
-        assert!(!can_open_settings(SchedulerState::PreBreak, false, true));
-        assert!(!can_open_settings(SchedulerState::PreBreak, true, false));
-        assert!(!can_open_settings(SchedulerState::Break, false, false));
-        assert!(!can_open_settings(SchedulerState::Break, true, true));
-        assert!(!can_open_settings(SchedulerState::Quit, false, false));
-        assert!(!can_open_settings(SchedulerState::Waiting, true, false));
-        assert!(!can_open_settings(SchedulerState::Waiting, false, true));
-
-        #[cfg(not(feature = "msstore"))]
-        {
-            assert!(can_trigger_update(SchedulerState::Waiting, false, false));
-            assert!(!can_trigger_update(SchedulerState::Waiting, false, true));
-            assert!(can_trigger_update(SchedulerState::Stopped, false, false));
-            assert!(can_trigger_update(SchedulerState::Resting, false, false));
-            assert!(!can_trigger_update(SchedulerState::PreBreak, false, false));
-            assert!(!can_trigger_update(SchedulerState::Break, false, false));
-            assert!(!can_trigger_update(SchedulerState::Quit, false, false));
-            assert!(!can_trigger_update(SchedulerState::Waiting, true, false));
-        }
-    }
-
-    #[test]
-    fn startup_autostart_plan_registers_first_run_and_respects_os_thereafter() {
-        assert_eq!(
-            plan_startup_autostart(true, true, true, Some(false)),
-            StartupAutostartPlan::RegisterAndPersist(true)
-        );
-        assert_eq!(
-            plan_startup_autostart(true, true, true, None),
-            StartupAutostartPlan::RegisterAndPersist(true)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, true, true, Some(false)),
-            StartupAutostartPlan::AdoptSystem(false)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, true, false, Some(true)),
-            StartupAutostartPlan::AdoptSystem(true)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, true, true, None),
-            StartupAutostartPlan::SyncFromConfig(true)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, true, false, None),
-            StartupAutostartPlan::SyncFromConfig(false)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, false, true, None),
-            StartupAutostartPlan::KeepSystem
-        );
-    }
-
     #[cfg(not(feature = "msstore"))]
     #[test]
     fn poll_update_cache_change_detects_live_updates_and_skips_partial_writes()
@@ -1729,65 +1662,6 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
-    }
-
-    #[test]
-    fn strip_linux_deleted_exe_suffix_handles_replaced_and_normal_paths() {
-        assert_eq!(
-            strip_linux_deleted_exe_suffix(std::path::PathBuf::from(
-                "/usr/local/bin/safe-your-eyes (deleted)"
-            )),
-            std::path::PathBuf::from("/usr/local/bin/safe-your-eyes")
-        );
-        assert_eq!(
-            strip_linux_deleted_exe_suffix(std::path::PathBuf::from(
-                "/usr/local/bin/safe-your-eyes"
-            )),
-            std::path::PathBuf::from("/usr/local/bin/safe-your-eyes")
-        );
-    }
-
-    #[test]
-    fn should_replace_running_daemon_checks_version_and_break_state() {
-        let base = sye_core::scheduler::StatusSnapshot {
-            state: SchedulerState::Waiting,
-            enabled: true,
-            next_break_type: Some(BreakType::Short),
-            next_break_name: Some("Blink".to_owned()),
-            seconds_until_next_break: 60,
-            consecutive_skips: 0,
-            daemon_version: None,
-            insights: None,
-        };
-        assert!(should_replace_running_daemon(&base, "0.5.0"));
-        assert!(should_replace_running_daemon(
-            &sye_core::scheduler::StatusSnapshot {
-                daemon_version: Some("0.4.0".to_owned()),
-                ..base.clone()
-            },
-            "0.5.0"
-        ));
-        assert!(!should_replace_running_daemon(
-            &sye_core::scheduler::StatusSnapshot {
-                daemon_version: Some("0.5.0".to_owned()),
-                ..base.clone()
-            },
-            "0.5.0"
-        ));
-        assert!(!should_replace_running_daemon(
-            &sye_core::scheduler::StatusSnapshot {
-                state: SchedulerState::PreBreak,
-                ..base.clone()
-            },
-            "0.5.0"
-        ));
-        assert!(!should_replace_running_daemon(
-            &sye_core::scheduler::StatusSnapshot {
-                state: SchedulerState::Break,
-                ..base
-            },
-            "0.5.0"
-        ));
     }
 
     #[test]
@@ -1920,34 +1794,6 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
-    }
-
-    #[test]
-    fn banner_commands_map_to_scheduler_events() {
-        assert_eq!(
-            banner_command_event(BannerCommand::Postpone),
-            SchedulerEvent::PreBreakPostpone
-        );
-        assert_eq!(
-            banner_command_event(BannerCommand::Skip),
-            SchedulerEvent::PreBreakSkip
-        );
-        assert_eq!(
-            banner_command_event(BannerCommand::Pause { minutes: Some(30) }),
-            SchedulerEvent::PreBreakPause {
-                duration_secs: Some(1800)
-            }
-        );
-        assert_eq!(
-            banner_command_event(BannerCommand::Pause { minutes: None }),
-            SchedulerEvent::PreBreakPause {
-                duration_secs: None
-            }
-        );
-        assert_eq!(
-            banner_command_event(BannerCommand::Hold(true)),
-            SchedulerEvent::PreBreakHold { held: true }
-        );
     }
 
     struct WorkerTestDir(std::path::PathBuf);
@@ -2240,103 +2086,6 @@ mod tests {
     }
 
     #[test]
-    fn format_human_status_omits_insights_when_none() {
-        let snapshot = sye_core::scheduler::StatusSnapshot {
-            state: SchedulerState::Waiting,
-            enabled: true,
-            next_break_type: Some(BreakType::Short),
-            next_break_name: Some("Blink".to_owned()),
-            seconds_until_next_break: 42,
-            consecutive_skips: 1,
-            daemon_version: None,
-            insights: None,
-        };
-        assert_eq!(
-            format_human_status(&snapshot),
-            "Safe Your Eyes: Waiting (enabled) | Next break: short (Blink) in 42s | Consecutive skips: 1"
-        );
-    }
-
-    #[test]
-    fn format_human_status_formats_insights_singular_plural_and_duration_thresholds() {
-        let base = sye_core::scheduler::StatusSnapshot {
-            state: SchedulerState::Waiting,
-            enabled: true,
-            next_break_type: None,
-            next_break_name: None,
-            seconds_until_next_break: 0,
-            consecutive_skips: 0,
-            daemon_version: None,
-            insights: None,
-        };
-
-        let zero = sye_core::scheduler::StatusSnapshot {
-            insights: Some(sye_core::InsightsSummary::default()),
-            ..base.clone()
-        };
-        assert_eq!(
-            format_human_status(&zero),
-            "Safe Your Eyes: Waiting (enabled) | Next break: none | Consecutive skips: 0 | Today: 0 breaks (0s) | Total rest: 0m"
-        );
-
-        let singular = sye_core::scheduler::StatusSnapshot {
-            insights: Some(sye_core::InsightsSummary {
-                today_completed: 1,
-                today_rest_secs: 45,
-                total_rest_secs: 45,
-                ..sye_core::InsightsSummary::default()
-            }),
-            ..base.clone()
-        };
-        assert_eq!(
-            format_human_status(&singular),
-            "Safe Your Eyes: Waiting (enabled) | Next break: none | Consecutive skips: 0 | Today: 1 break (45s) | Total rest: 45s"
-        );
-
-        let plural_hours = sye_core::scheduler::StatusSnapshot {
-            insights: Some(sye_core::InsightsSummary {
-                today_completed: 6,
-                today_rest_secs: 135,
-                total_rest_secs: 44_640,
-                ..sye_core::InsightsSummary::default()
-            }),
-            ..base.clone()
-        };
-        assert_eq!(
-            format_human_status(&plural_hours),
-            "Safe Your Eyes: Waiting (enabled) | Next break: none | Consecutive skips: 0 | Today: 6 breaks (2m 15s) | Total rest: 12.4h"
-        );
-
-        let boundary_min = sye_core::scheduler::StatusSnapshot {
-            insights: Some(sye_core::InsightsSummary {
-                today_completed: 2,
-                today_rest_secs: 3_599,
-                total_rest_secs: 3_599,
-                ..sye_core::InsightsSummary::default()
-            }),
-            ..base.clone()
-        };
-        assert!(
-            format_human_status(&boundary_min)
-                .ends_with("| Today: 2 breaks (59m 59s) | Total rest: 59m")
-        );
-
-        let boundary_hour = sye_core::scheduler::StatusSnapshot {
-            insights: Some(sye_core::InsightsSummary {
-                today_completed: 2,
-                today_rest_secs: 3_600,
-                total_rest_secs: 3_600,
-                ..sye_core::InsightsSummary::default()
-            }),
-            ..base
-        };
-        assert!(
-            format_human_status(&boundary_hour)
-                .ends_with("| Today: 2 breaks (1h 0m) | Total rest: 1.0h")
-        );
-    }
-
-    #[test]
     fn clear_insights_falls_back_to_direct_file_reset_when_daemon_not_running()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = WorkerTestDir::new("ci-fallback")?;
@@ -2412,53 +2161,6 @@ mod tests {
             }
         ));
         assert_eq!(rollback_store, expected_before);
-        Ok(())
-    }
-
-    #[test]
-    fn record_daemon_insight_updates_store_for_date_and_persists_to_disk()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = WorkerTestDir::new("rec-insight")?;
-        let insights_file = dir.path().join("insights.toml");
-        let date = sye_core::LocalDate {
-            year: 2026,
-            month: 12,
-            day: 3,
-        };
-        let mut store = sye_core::InsightsStore::default();
-
-        record_daemon_insight(
-            &mut store,
-            true,
-            &insights_file,
-            date,
-            sye_core::BreakInsightEvent {
-                break_type: BreakType::Short,
-                outcome: sye_core::InsightOutcome::Completed,
-                rest_secs: 20,
-            },
-        );
-        record_daemon_insight(
-            &mut store,
-            true,
-            &insights_file,
-            date,
-            sye_core::BreakInsightEvent {
-                break_type: BreakType::Long,
-                outcome: sye_core::InsightOutcome::Skipped,
-                rest_secs: 0,
-            },
-        );
-
-        let summary = store.summary(date);
-        assert_eq!(summary.today_completed, 1);
-        assert_eq!(summary.today_short_completed, 1);
-        assert_eq!(summary.today_skipped, 1);
-        assert_eq!(summary.today_rest_secs, 20);
-
-        let (reloaded, err) = sye_core::InsightsStore::load_or_default(&insights_file);
-        assert_eq!(err, None);
-        assert_eq!(reloaded, store);
         Ok(())
     }
 

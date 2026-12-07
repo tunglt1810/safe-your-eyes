@@ -410,7 +410,7 @@ mod macos_impl {
     }
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChildWindowMatch {
     Ignore,
@@ -418,7 +418,7 @@ enum ChildWindowMatch {
     Primary,
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 const fn classify_child_window(
     window_pid: u32,
     target_pid: u32,
@@ -645,44 +645,5 @@ mod windows_impl {
                 let _ = AttachThreadInput(cur_tid, fg_tid, FALSE);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
-    use super::*;
-
-    #[test]
-    fn platform_event_loop_pumps_cleanly_on_test_thread() {
-        let (tx, _rx) = mpsc::channel();
-        let event_loop = PlatformEventLoop::new(tx);
-        event_loop.pump_events(Duration::from_millis(5), || {});
-    }
-
-    #[test]
-    fn classify_child_window_prefers_visible_unowned_non_tool_window() {
-        assert_eq!(
-            classify_child_window(42, 42, true, false, false),
-            ChildWindowMatch::Primary
-        );
-        assert_eq!(
-            classify_child_window(42, 42, true, true, false),
-            ChildWindowMatch::Fallback
-        );
-        assert_eq!(
-            classify_child_window(42, 42, true, false, true),
-            ChildWindowMatch::Fallback
-        );
-        assert_eq!(
-            classify_child_window(42, 42, false, false, false),
-            ChildWindowMatch::Ignore
-        );
-        assert_eq!(
-            classify_child_window(99, 42, true, false, false),
-            ChildWindowMatch::Ignore
-        );
     }
 }

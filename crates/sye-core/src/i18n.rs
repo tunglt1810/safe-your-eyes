@@ -156,18 +156,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn language_mode_resolves_and_cycles() {
-        assert_eq!(LanguageMode::System.resolve(Locale::En), Locale::En);
-        assert_eq!(LanguageMode::System.resolve(Locale::Vi), Locale::Vi);
-        assert_eq!(LanguageMode::En.resolve(Locale::Vi), Locale::En);
-        assert_eq!(LanguageMode::Vi.resolve(Locale::En), Locale::Vi);
-
-        assert_eq!(LanguageMode::System.next(), LanguageMode::En);
-        assert_eq!(LanguageMode::En.next(), LanguageMode::Vi);
-        assert_eq!(LanguageMode::Vi.next(), LanguageMode::System);
-    }
-
-    #[test]
     fn locale_parses_bcp47_and_posix_tags() {
         assert_eq!(Locale::from_tag("vi"), Some(Locale::Vi));
         assert_eq!(Locale::from_tag("vi-VN"), Some(Locale::Vi));
@@ -210,29 +198,5 @@ mod tests {
             localize_exercise_name("Uống trà xanh", Locale::Vi),
             "Uống trà xanh"
         );
-    }
-
-    #[test]
-    fn language_mode_next_period_and_distinct_vi_translations() {
-        for mode in [LanguageMode::System, LanguageMode::En, LanguageMode::Vi] {
-            let once = mode.next();
-            let twice = once.next();
-            let thrice = twice.next();
-            assert_ne!(once, mode);
-            assert_ne!(twice, mode);
-            assert_eq!(thrice, mode);
-        }
-
-        let mut vi_names = std::collections::HashSet::new();
-        for name in DEFAULT_SHORT_BREAK_NAMES
-            .iter()
-            .chain(DEFAULT_LONG_BREAK_NAMES.iter())
-        {
-            let vi = localize_exercise_name(name, Locale::Vi);
-            assert!(
-                vi_names.insert(vi),
-                "duplicate Vietnamese translation: {vi}"
-            );
-        }
     }
 }

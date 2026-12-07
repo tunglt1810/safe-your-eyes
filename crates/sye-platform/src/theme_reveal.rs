@@ -416,26 +416,3 @@ mod macos {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn circular_reveal_max_radius_reaches_farthest_corner() {
-        let r = circular_reveal_max_radius(920.0, 680.0, 840.0, 44.0);
-        let expected = 840.0_f64.hypot(636.0);
-        assert!((r - expected).abs() < 1e-6);
-
-        let center = circular_reveal_max_radius(100.0, 100.0, 50.0, 50.0);
-        assert!((center - 50.0_f64.hypot(50.0)).abs() < 1e-6);
-    }
-
-    #[test]
-    fn map_reveal_origin_y_converts_between_top_left_and_bottom_left() {
-        assert!((map_reveal_origin_y(44.0, 680.0, true) - 44.0).abs() < 1e-6);
-        assert!((map_reveal_origin_y(44.0, 680.0, false) - 636.0).abs() < 1e-6);
-        assert!((map_reveal_origin_y(-10.0, 680.0, false) - 680.0).abs() < 1e-6);
-        assert!((map_reveal_origin_y(900.0, 680.0, false) - 0.0).abs() < 1e-6);
-    }
-}

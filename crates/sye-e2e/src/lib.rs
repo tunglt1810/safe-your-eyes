@@ -266,10 +266,6 @@ impl DaemonInner {
         let _ = self.child.kill();
     }
 
-    pub fn send_sigterm(&mut self) {
-        process::send_sigterm(&mut self.child);
-    }
-
     pub fn stop(&mut self, graceful_timeout: Duration) -> i32 {
         if let Some(status) = self.poll() {
             return status.code().unwrap_or(-1);
@@ -364,13 +360,6 @@ impl DaemonHandle {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .kill();
-    }
-
-    pub fn send_sigterm(&self) {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .send_sigterm();
     }
 
     pub fn stop(&self, graceful_timeout: Duration) -> i32 {

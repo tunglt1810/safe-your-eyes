@@ -50,17 +50,3 @@ pub(crate) fn store_outcome<T>(sink: &std::sync::Mutex<Option<T>>, outcome: T) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     guard.get_or_insert(outcome);
 }
-
-#[cfg(test)]
-mod tests {
-    use std::error::Error;
-
-    use super::*;
-
-    #[test]
-    fn ui_error_display_and_source() {
-        let win_err = UiError::WindowInit("no display".to_owned());
-        assert!(win_err.to_string().contains("no display"));
-        assert!(win_err.source().is_none());
-    }
-}

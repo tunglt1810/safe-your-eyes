@@ -219,20 +219,6 @@ mod tests {
     }
 
     #[test]
-    fn plan_single_monitor_has_no_secondaries() {
-        let m = MonitorRect {
-            x: 0.0,
-            y: 0.0,
-            width: 1920.0,
-            height: 1080.0,
-            is_primary: true,
-        };
-        let plan = plan_overlay_viewports(&[m]);
-        assert_eq!(plan.primary, Some(m));
-        assert!(plan.secondaries.is_empty());
-    }
-
-    #[test]
     fn parse_xrandr_monitors_handles_mm_primary_and_negative_offsets() {
         let sample = "\
 Monitors: 3

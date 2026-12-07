@@ -78,6 +78,10 @@ struct DaemonHost<'a> {
     headless_break_deadline: Option<Instant>,
     #[cfg(not(feature = "msstore"))]
     update_notice_dismiss_at: Option<Instant>,
+    #[cfg(test)]
+    settings_open_requests: usize,
+    #[cfg(all(test, not(feature = "msstore")))]
+    update_trigger_requests: usize,
 }
 
 impl DaemonHost<'_> {
@@ -226,7 +230,14 @@ impl DaemonHost<'_> {
 
     #[cfg(not(feature = "msstore"))]
     fn trigger_tray_update(&mut self) {
-        if self.headless || self.update_in_progress {
+        if self.update_in_progress {
+            return;
+        }
+        #[cfg(test)]
+        {
+            self.update_trigger_requests += 1;
+        }
+        if self.headless {
             return;
         }
         let Some(info) = self.available_update.clone() else {
@@ -393,6 +404,10 @@ impl DaemonHost<'_> {
     }
 
     fn open_settings(&mut self) {
+        #[cfg(test)]
+        {
+            self.settings_open_requests += 1;
+        }
         if self.headless {
             return;
         }
@@ -532,16 +547,31 @@ pub(crate) fn should_replace_running_daemon(
         )
 }
 
-pub(crate) fn query_running_daemon_status(
-    socket_path: &Path,
-) -> Option<sye_core::scheduler::StatusSnapshot> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DaemonStatusQuery {
+    Running(sye_core::scheduler::StatusSnapshot),
+    NotRunning,
+    Unavailable,
+}
+
+pub(crate) fn probe_running_daemon_status(socket_path: &Path) -> DaemonStatusQuery {
     match IpcClient::send_command_with_timeout(
         socket_path,
         &IpcCommand::Status,
         DAEMON_HANDOFF_IPC_TIMEOUT,
     ) {
-        Ok(IpcResponse::Status(snapshot)) => Some(snapshot),
-        _ => None,
+        Ok(IpcResponse::Status(snapshot)) => DaemonStatusQuery::Running(snapshot),
+        Err(IpcError::NotRunning) => DaemonStatusQuery::NotRunning,
+        _ => DaemonStatusQuery::Unavailable,
+    }
+}
+
+pub(crate) fn query_running_daemon_status(
+    socket_path: &Path,
+) -> Option<sye_core::scheduler::StatusSnapshot> {
+    match probe_running_daemon_status(socket_path) {
+        DaemonStatusQuery::Running(snapshot) => Some(snapshot),
+        DaemonStatusQuery::NotRunning | DaemonStatusQuery::Unavailable => None,
     }
 }
 
@@ -765,6 +795,10 @@ pub(crate) fn run_daemon(paths: &AppPaths, headless: bool, background: bool) -> 
         headless_break_deadline: None,
         #[cfg(not(feature = "msstore"))]
         update_notice_dismiss_at: None,
+        #[cfg(test)]
+        settings_open_requests: 0,
+        #[cfg(all(test, not(feature = "msstore")))]
+        update_trigger_requests: 0,
     };
     #[cfg(not(feature = "msstore"))]
     host.sync_tray_update();
@@ -1116,9 +1150,9 @@ fn run_ipc_worker(
     server
 }
 
-fn drain_ipc_requests(
+fn drain_ipc_requests<C: sye_core::Clock>(
     ipc: &IpcWorker,
-    scheduler: &mut Scheduler<SystemClock>,
+    scheduler: &mut Scheduler<C>,
     host: &mut DaemonHost<'_>,
 ) -> LoopControl {
     loop {
@@ -1165,7 +1199,11 @@ fn drain_ipc_requests(
                 }
             }
             IpcCommand::OpenSettings => {
-                if can_open_settings(scheduler.state()) {
+                if can_open_settings(
+                    scheduler.state(),
+                    scheduler.tray_snapshot().menu_locked,
+                    scheduler.is_break_imminent(),
+                ) {
                     open_settings = true;
                     IpcResponse::Ok {
                         message: Some("Opening settings".to_owned()),
@@ -1214,9 +1252,9 @@ fn drain_ipc_requests(
     }
 }
 
-fn drain_tray_events(
+fn drain_tray_events<C: sye_core::Clock>(
     tray_rx: &mpsc::Receiver<TrayEvent>,
-    scheduler: &mut Scheduler<SystemClock>,
+    scheduler: &mut Scheduler<C>,
     host: &mut DaemonHost<'_>,
 ) -> bool {
     let mut keep_running = true;
@@ -1230,21 +1268,31 @@ fn drain_tray_events(
                 scheduler.handle_event(SchedulerEvent::TakeBreak { kind })
             }
             TrayEvent::OpenSettings | TrayEvent::Reopen => {
-                if can_open_settings(scheduler.state()) {
+                if can_open_settings(
+                    scheduler.state(),
+                    scheduler.tray_snapshot().menu_locked,
+                    scheduler.is_break_imminent(),
+                ) {
                     host.open_settings();
                 }
                 Vec::new()
             }
             #[cfg(not(feature = "msstore"))]
             TrayEvent::UpdateApp => {
-                if can_open_settings(scheduler.state()) {
+                if can_trigger_update(
+                    scheduler.state(),
+                    scheduler.tray_snapshot().menu_locked,
+                    scheduler.is_break_imminent(),
+                ) {
                     host.trigger_tray_update();
                 }
                 Vec::new()
             }
             TrayEvent::Quit => {
                 keep_running = false;
-                scheduler.handle_event(SchedulerEvent::Quit)
+                let actions = scheduler.handle_event(SchedulerEvent::Quit);
+                host.execute(actions);
+                break;
             }
         };
         host.execute(actions);
@@ -1260,8 +1308,24 @@ const fn should_open_settings_on_startup(
     !headless && !background && !launched_at_login
 }
 
-const fn can_open_settings(state: SchedulerState) -> bool {
-    !matches!(state, SchedulerState::PreBreak | SchedulerState::Break)
+const fn can_open_settings(state: SchedulerState, menu_locked: bool, break_imminent: bool) -> bool {
+    !menu_locked
+        && !break_imminent
+        && !matches!(state, SchedulerState::Break | SchedulerState::Quit)
+}
+
+#[cfg(not(feature = "msstore"))]
+const fn can_trigger_update(
+    state: SchedulerState,
+    menu_locked: bool,
+    break_imminent: bool,
+) -> bool {
+    !menu_locked
+        && !break_imminent
+        && !matches!(
+            state,
+            SchedulerState::PreBreak | SchedulerState::Break | SchedulerState::Quit
+        )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1553,12 +1617,30 @@ mod tests {
     }
 
     #[test]
-    fn settings_guards_block_pre_break_and_break() {
-        assert!(can_open_settings(SchedulerState::Waiting));
-        assert!(can_open_settings(SchedulerState::Stopped));
-        assert!(can_open_settings(SchedulerState::Resting));
-        assert!(!can_open_settings(SchedulerState::PreBreak));
-        assert!(!can_open_settings(SchedulerState::Break));
+    fn settings_guards_allow_unlocked_pre_break_and_block_break_or_locked_menu() {
+        assert!(can_open_settings(SchedulerState::Waiting, false, false));
+        assert!(can_open_settings(SchedulerState::Stopped, false, false));
+        assert!(can_open_settings(SchedulerState::Resting, false, false));
+        assert!(can_open_settings(SchedulerState::PreBreak, false, false));
+        assert!(!can_open_settings(SchedulerState::PreBreak, false, true));
+        assert!(!can_open_settings(SchedulerState::PreBreak, true, false));
+        assert!(!can_open_settings(SchedulerState::Break, false, false));
+        assert!(!can_open_settings(SchedulerState::Break, true, true));
+        assert!(!can_open_settings(SchedulerState::Quit, false, false));
+        assert!(!can_open_settings(SchedulerState::Waiting, true, false));
+        assert!(!can_open_settings(SchedulerState::Waiting, false, true));
+
+        #[cfg(not(feature = "msstore"))]
+        {
+            assert!(can_trigger_update(SchedulerState::Waiting, false, false));
+            assert!(!can_trigger_update(SchedulerState::Waiting, false, true));
+            assert!(can_trigger_update(SchedulerState::Stopped, false, false));
+            assert!(can_trigger_update(SchedulerState::Resting, false, false));
+            assert!(!can_trigger_update(SchedulerState::PreBreak, false, false));
+            assert!(!can_trigger_update(SchedulerState::Break, false, false));
+            assert!(!can_trigger_update(SchedulerState::Quit, false, false));
+            assert!(!can_trigger_update(SchedulerState::Waiting, true, false));
+        }
     }
 
     #[test]
@@ -2073,7 +2155,7 @@ mod tests {
             }
         }
 
-        // Exhaustive over all 7 SchedulerState variants for can_open_settings & should_replace_running_daemon.
+        // Exhaustive over all 7 SchedulerState variants for can_open_settings, can_trigger_update & should_replace_running_daemon.
         let all_states = [
             SchedulerState::Start,
             SchedulerState::Waiting,
@@ -2084,8 +2166,31 @@ mod tests {
             SchedulerState::Resting,
         ];
         for state in all_states {
+            for menu_locked in [false, true] {
+                for break_imminent in [false, true] {
+                    assert_eq!(
+                        can_open_settings(state, menu_locked, break_imminent),
+                        !menu_locked
+                            && !break_imminent
+                            && !matches!(state, SchedulerState::Break | SchedulerState::Quit)
+                    );
+
+                    #[cfg(not(feature = "msstore"))]
+                    assert_eq!(
+                        can_trigger_update(state, menu_locked, break_imminent),
+                        !menu_locked
+                            && !break_imminent
+                            && !matches!(
+                                state,
+                                SchedulerState::PreBreak
+                                    | SchedulerState::Break
+                                    | SchedulerState::Quit
+                            )
+                    );
+                }
+            }
+
             let blocked = matches!(state, SchedulerState::PreBreak | SchedulerState::Break);
-            assert_eq!(can_open_settings(state), !blocked);
 
             let same_ver = sye_core::scheduler::StatusSnapshot {
                 state,
@@ -2472,6 +2577,371 @@ mod tests {
 
         clear_insights(&ok_sock, &insights_file)?;
         let _ = ok_handle.join();
+        Ok(())
+    }
+
+    fn make_headless_host<'a>(
+        cfg_path: &'a Path,
+        session_path: &'a Path,
+        insights_path: &'a Path,
+        sock: &'a Path,
+    ) -> DaemonHost<'a> {
+        DaemonHost {
+            headless: true,
+            locale: Locale::En,
+            config_file: cfg_path,
+            session_file: session_path,
+            insights_file: insights_path,
+            socket_path: sock,
+            insights: InsightsStore::default(),
+            insights_persist_enabled: false,
+            event_loop: None,
+            notifier: OsNotifier::noop(),
+            audio: OsAudioPlayer::new(),
+            overlay_launcher: None,
+            overlay_launched: false,
+            overlay_launch_failed: false,
+            overlay_awaiting_shown: false,
+            pending_notification_dismiss: false,
+            settings_child: None,
+            settings_exited: false,
+            tray: None,
+            #[cfg(not(feature = "msstore"))]
+            available_update: None,
+            #[cfg(not(feature = "msstore"))]
+            update_in_progress: false,
+            #[cfg(not(feature = "msstore"))]
+            update_apply_rx: None,
+            headless_break_deadline: None,
+            #[cfg(not(feature = "msstore"))]
+            update_notice_dismiss_at: None,
+            settings_open_requests: 0,
+            #[cfg(not(feature = "msstore"))]
+            update_trigger_requests: 0,
+        }
+    }
+
+    #[test]
+    fn open_settings_ipc_allowed_in_unlocked_pre_break_and_blocked_in_strict_stale_or_break()
+    -> Result<(), Box<dyn std::error::Error>> {
+        fn send_open_settings<C: sye_core::Clock>(
+            sock: &Path,
+            scheduler: &mut Scheduler<C>,
+            host: &mut DaemonHost<'_>,
+            worker: &IpcWorker,
+        ) -> Result<IpcResponse, Box<dyn std::error::Error>> {
+            let client_sock = sock.to_path_buf();
+            let client_handle = std::thread::spawn(move || {
+                IpcClient::send_command(&client_sock, &IpcCommand::OpenSettings)
+            });
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !client_handle.is_finished() && Instant::now() < deadline {
+                assert_eq!(
+                    drain_ipc_requests(worker, scheduler, host),
+                    LoopControl::Continue
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let Ok(res) = client_handle.join() else {
+                return Err("OpenSettings client thread panicked".into());
+            };
+            Ok(res?)
+        }
+
+        let dir = WorkerTestDir::new("os-ipc")?;
+        let cfg_path = dir.path().join("config.toml");
+        let session_path = dir.path().join("session.toml");
+        let insights_path = dir.path().join("insights.toml");
+        let sock = dir.path().join("s.sock");
+        let server = IpcServer::bind(&sock)?;
+        let worker = IpcWorker::spawn(server)?;
+        let mut host = make_headless_host(&cfg_path, &session_path, &insights_path, &sock);
+
+        let non_strict_cfg = Config {
+            short_break_interval_secs: 60,
+            pre_break_warning_secs: 10,
+            strict_break: false,
+            ..Config::default()
+        };
+        assert!(non_strict_cfg.validate().is_ok());
+        let clock = sye_core::FakeClock::default();
+        let mut sched = Scheduler::new(non_strict_cfg, &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        clock.advance_secs(50);
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+        assert!(!sched.tray_snapshot().menu_locked);
+        assert_eq!(
+            send_open_settings(&sock, &mut sched, &mut host, &worker)?,
+            IpcResponse::Ok {
+                message: Some("Opening settings".to_owned()),
+            }
+        );
+        assert_eq!(host.settings_open_requests, 1);
+
+        // Stale PreBreak past next_break_at_ms before tick() must reject OpenSettings.
+        clock.advance_secs(10);
+        assert!(sched.is_break_imminent());
+        assert_eq!(
+            send_open_settings(&sock, &mut sched, &mut host, &worker)?,
+            IpcResponse::Ok { message: None }
+        );
+        assert_eq!(host.settings_open_requests, 1);
+
+        let strict_cfg = Config {
+            short_break_interval_secs: 60,
+            pre_break_warning_secs: 10,
+            strict_break: true,
+            ..Config::default()
+        };
+        assert!(strict_cfg.validate().is_ok());
+        let strict_clock = sye_core::FakeClock::default();
+        let mut strict_sched = Scheduler::new(strict_cfg, &strict_clock, 1);
+        let _ = strict_sched.handle_event(SchedulerEvent::Start);
+        strict_clock.advance_secs(50);
+        let _ = strict_sched.tick();
+        assert_eq!(strict_sched.state(), SchedulerState::PreBreak);
+        assert!(strict_sched.tray_snapshot().menu_locked);
+        assert_eq!(
+            send_open_settings(&sock, &mut strict_sched, &mut host, &worker)?,
+            IpcResponse::Ok { message: None }
+        );
+        assert_eq!(host.settings_open_requests, 1);
+
+        let break_cfg = Config {
+            short_break_interval_secs: 60,
+            pre_break_warning_secs: 10,
+            strict_break: false,
+            ..Config::default()
+        };
+        assert!(break_cfg.validate().is_ok());
+        let break_clock = sye_core::FakeClock::default();
+        let mut break_sched = Scheduler::new(break_cfg, &break_clock, 1);
+        let _ = break_sched.handle_event(SchedulerEvent::Start);
+        let _ = break_sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+        assert_eq!(break_sched.state(), SchedulerState::Break);
+        assert_eq!(
+            send_open_settings(&sock, &mut break_sched, &mut host, &worker)?,
+            IpcResponse::Ok { message: None }
+        );
+        assert_eq!(host.settings_open_requests, 1);
+
+        let zero_cfg = Config {
+            short_break_interval_secs: 60,
+            pre_break_warning_secs: 0,
+            strict_break: false,
+            ..Config::default()
+        };
+        assert!(zero_cfg.validate().is_ok());
+        let zero_clock = sye_core::FakeClock::default();
+        let mut zero_sched = Scheduler::new(zero_cfg, &zero_clock, 1);
+        let _ = zero_sched.handle_event(SchedulerEvent::Start);
+        zero_clock.advance_secs(60);
+        assert!(zero_sched.is_break_imminent());
+        assert_eq!(
+            send_open_settings(&sock, &mut zero_sched, &mut host, &worker)?,
+            IpcResponse::Ok { message: None }
+        );
+        assert_eq!(host.settings_open_requests, 1);
+
+        drop(worker);
+        Ok(())
+    }
+
+    #[test]
+    fn probe_running_daemon_status_distinguishes_running_not_running_and_unavailable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = WorkerTestDir::new("probe-status")?;
+        let missing_sock = dir.path().join("missing.sock");
+        assert_eq!(
+            probe_running_daemon_status(&missing_sock),
+            DaemonStatusQuery::NotRunning
+        );
+
+        let stalled_sock = dir.path().join("stalled.sock");
+        let _stalled = IpcServer::bind(&stalled_sock)?;
+        assert_eq!(
+            probe_running_daemon_status(&stalled_sock),
+            DaemonStatusQuery::Unavailable
+        );
+
+        let cfg_path = dir.path().join("config.toml");
+        let session_path = dir.path().join("session.toml");
+        let insights_path = dir.path().join("insights.toml");
+        let live_sock = dir.path().join("live.sock");
+        let server = IpcServer::bind(&live_sock)?;
+        let worker = IpcWorker::spawn(server)?;
+        let mut host = make_headless_host(&cfg_path, &session_path, &insights_path, &live_sock);
+
+        let cfg = Config {
+            short_break_interval_secs: 60,
+            pre_break_warning_secs: 10,
+            strict_break: false,
+            ..Config::default()
+        };
+        assert!(cfg.validate().is_ok());
+        let clock = sye_core::FakeClock::default();
+        let mut sched = Scheduler::new(cfg, &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        clock.advance_secs(50);
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+
+        let probe_sock = live_sock.clone();
+        let handle = std::thread::spawn(move || probe_running_daemon_status(&probe_sock));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !handle.is_finished() && Instant::now() < deadline {
+            assert_eq!(
+                drain_ipc_requests(&worker, &mut sched, &mut host),
+                LoopControl::Continue
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(handle.is_finished(), "probe thread timed out");
+        let Ok(res) = handle.join() else {
+            return Err("probe_running_daemon_status thread panicked".into());
+        };
+        assert!(matches!(
+            res,
+            DaemonStatusQuery::Running(snap) if snap.state == SchedulerState::PreBreak
+        ));
+
+        drop(worker);
+        Ok(())
+    }
+
+    #[test]
+    fn tray_events_gate_settings_reopen_update_and_stop_on_quit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = WorkerTestDir::new("tray-gates")?;
+        let cfg_path = dir.path().join("config.toml");
+        let session_path = dir.path().join("session.toml");
+        let insights_path = dir.path().join("insights.toml");
+        let sock = dir.path().join("s.sock");
+        let mut host = make_headless_host(&cfg_path, &session_path, &insights_path, &sock);
+        let (tray_tx, tray_rx) = mpsc::channel();
+
+        let valid_cfg = Config {
+            short_break_interval_secs: 60,
+            pre_break_warning_secs: 10,
+            strict_break: false,
+            ..Config::default()
+        };
+        assert!(valid_cfg.validate().is_ok());
+
+        // 1. Waiting allows OpenSettings, Reopen, and UpdateApp.
+        let clock = sye_core::FakeClock::default();
+        let mut sched = Scheduler::new(valid_cfg.clone(), &clock, 1);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        tray_tx.send(TrayEvent::OpenSettings)?;
+        tray_tx.send(TrayEvent::Reopen)?;
+        #[cfg(not(feature = "msstore"))]
+        tray_tx.send(TrayEvent::UpdateApp)?;
+        assert!(drain_tray_events(&tray_rx, &mut sched, &mut host));
+        assert_eq!(host.settings_open_requests, 2);
+        #[cfg(not(feature = "msstore"))]
+        assert_eq!(host.update_trigger_requests, 1);
+
+        // 2. Waiting with pre_break_warning_secs == 0 past deadline blocks OpenSettings & Reopen.
+        let zero_cfg = Config {
+            pre_break_warning_secs: 0,
+            ..valid_cfg.clone()
+        };
+        assert!(zero_cfg.validate().is_ok());
+        let zero_clock = sye_core::FakeClock::default();
+        let mut zero_sched = Scheduler::new(zero_cfg, &zero_clock, 1);
+        let _ = zero_sched.handle_event(SchedulerEvent::Start);
+        zero_clock.advance_secs(60);
+        assert!(zero_sched.is_break_imminent());
+        tray_tx.send(TrayEvent::OpenSettings)?;
+        tray_tx.send(TrayEvent::Reopen)?;
+        #[cfg(not(feature = "msstore"))]
+        tray_tx.send(TrayEvent::UpdateApp)?;
+        assert!(drain_tray_events(&tray_rx, &mut zero_sched, &mut host));
+        assert_eq!(host.settings_open_requests, 2);
+        #[cfg(not(feature = "msstore"))]
+        assert_eq!(host.update_trigger_requests, 1);
+
+        // 3. Unlocked PreBreak allows OpenSettings & Reopen while blocking UpdateApp.
+        clock.advance_secs(50);
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+        tray_tx.send(TrayEvent::OpenSettings)?;
+        tray_tx.send(TrayEvent::Reopen)?;
+        #[cfg(not(feature = "msstore"))]
+        tray_tx.send(TrayEvent::UpdateApp)?;
+        assert!(drain_tray_events(&tray_rx, &mut sched, &mut host));
+        assert_eq!(host.settings_open_requests, 4);
+        #[cfg(not(feature = "msstore"))]
+        assert_eq!(host.update_trigger_requests, 1);
+
+        // 4. Held PreBreak stays allowed across the hold cap until remaining time expires.
+        let _ = sched.handle_event(SchedulerEvent::PreBreakHold { held: true });
+        clock.advance_secs(30);
+        tray_tx.send(TrayEvent::OpenSettings)?;
+        assert!(drain_tray_events(&tray_rx, &mut sched, &mut host));
+        assert_eq!(host.settings_open_requests, 5);
+
+        clock.advance_secs(33);
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+        tray_tx.send(TrayEvent::Reopen)?;
+        assert!(drain_tray_events(&tray_rx, &mut sched, &mut host));
+        assert_eq!(host.settings_open_requests, 6);
+
+        // 5. Stale PreBreak past cap + remaining before tick() blocks OpenSettings & Reopen.
+        clock.advance_secs(7);
+        assert!(sched.is_break_imminent());
+        tray_tx.send(TrayEvent::OpenSettings)?;
+        tray_tx.send(TrayEvent::Reopen)?;
+        assert!(drain_tray_events(&tray_rx, &mut sched, &mut host));
+        assert_eq!(host.settings_open_requests, 6);
+
+        // 6. Strict PreBreak blocks OpenSettings, Reopen, and UpdateApp.
+        let strict_cfg = Config {
+            strict_break: true,
+            ..valid_cfg.clone()
+        };
+        assert!(strict_cfg.validate().is_ok());
+        let strict_clock = sye_core::FakeClock::default();
+        let mut strict_sched = Scheduler::new(strict_cfg, &strict_clock, 1);
+        let _ = strict_sched.handle_event(SchedulerEvent::Start);
+        strict_clock.advance_secs(50);
+        let _ = strict_sched.tick();
+        assert_eq!(strict_sched.state(), SchedulerState::PreBreak);
+        assert!(strict_sched.tray_snapshot().menu_locked);
+        tray_tx.send(TrayEvent::OpenSettings)?;
+        tray_tx.send(TrayEvent::Reopen)?;
+        #[cfg(not(feature = "msstore"))]
+        tray_tx.send(TrayEvent::UpdateApp)?;
+        assert!(drain_tray_events(&tray_rx, &mut strict_sched, &mut host));
+        assert_eq!(host.settings_open_requests, 6);
+        #[cfg(not(feature = "msstore"))]
+        assert_eq!(host.update_trigger_requests, 1);
+
+        // 7. Break blocks OpenSettings, Reopen, and UpdateApp.
+        let break_clock = sye_core::FakeClock::default();
+        let mut break_sched = Scheduler::new(valid_cfg, &break_clock, 1);
+        let _ = break_sched.handle_event(SchedulerEvent::Start);
+        let _ = break_sched.handle_event(SchedulerEvent::TakeBreak { kind: None });
+        assert_eq!(break_sched.state(), SchedulerState::Break);
+        tray_tx.send(TrayEvent::OpenSettings)?;
+        tray_tx.send(TrayEvent::Reopen)?;
+        #[cfg(not(feature = "msstore"))]
+        tray_tx.send(TrayEvent::UpdateApp)?;
+        assert!(drain_tray_events(&tray_rx, &mut break_sched, &mut host));
+        assert_eq!(host.settings_open_requests, 6);
+        #[cfg(not(feature = "msstore"))]
+        assert_eq!(host.update_trigger_requests, 1);
+
+        // 8. Quit stops draining immediately so trailing OpenSettings/Reopen in the same batch do not run.
+        tray_tx.send(TrayEvent::Quit)?;
+        tray_tx.send(TrayEvent::OpenSettings)?;
+        tray_tx.send(TrayEvent::Reopen)?;
+        assert!(!drain_tray_events(&tray_rx, &mut sched, &mut host));
+        assert_eq!(sched.state(), SchedulerState::Quit);
+        assert_eq!(host.settings_open_requests, 6);
+
         Ok(())
     }
 }

@@ -160,14 +160,17 @@ fn run_internal_overlay(payload_json: &str) -> ExitCode {
 }
 
 fn run_settings_and_sync_autostart(paths: &AppPaths) -> ExitCode {
+    let mut initial_probe = daemon::probe_running_daemon_status(&paths.socket_path);
     // An older daemon left running across an in-place upgrade spawns the newly installed binary
     // for Settings; hand off to a fresh daemon so tray and break overlay match this version.
     if std::env::var_os(daemon::HANDOFF_ENV_VAR).is_none()
-        && let Some(snapshot) = daemon::query_running_daemon_status(&paths.socket_path)
-        && daemon::should_replace_running_daemon(&snapshot, daemon::CURRENT_VERSION)
-        && daemon::hand_off_to_new_daemon(paths)
+        && let daemon::DaemonStatusQuery::Running(ref snapshot) = initial_probe
+        && daemon::should_replace_running_daemon(snapshot, daemon::CURRENT_VERSION)
     {
-        return ExitCode::SUCCESS;
+        if daemon::hand_off_to_new_daemon(paths) {
+            return ExitCode::SUCCESS;
+        }
+        initial_probe = daemon::probe_running_daemon_status(&paths.socket_path);
     }
 
     let config_file = &paths.config_file;
@@ -232,9 +235,15 @@ fn run_settings_and_sync_autostart(paths: &AppPaths) -> ExitCode {
     #[cfg(feature = "msstore")]
     let update_config = sye_ui::SettingsUpdateConfig::default();
 
+    let (initial_status, daemon_expected) = match initial_probe {
+        daemon::DaemonStatusQuery::Running(snapshot) => (Some(snapshot), true),
+        daemon::DaemonStatusQuery::NotRunning => (None, false),
+        daemon::DaemonStatusQuery::Unavailable => (None, true),
+    };
     let status_socket_path = paths.socket_path.clone();
     let status_config = sye_ui::SettingsStatusConfig {
-        initial_status: None,
+        initial_status,
+        daemon_expected,
         on_poll_status: Some(Arc::new(move || {
             daemon::query_running_daemon_status(&status_socket_path)
         })),

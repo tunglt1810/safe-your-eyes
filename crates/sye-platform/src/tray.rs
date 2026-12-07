@@ -354,10 +354,12 @@ impl TrayHandle {
         active.available_update = next_version;
         active.updating = updating;
 
-        let unlocked = active
+        let can_update = active
             .last_snapshot
             .as_ref()
-            .is_none_or(|snap| !snap.menu_locked);
+            .map_or(!active.updating, |snap| {
+                can_enable_update_item(snap, active.updating)
+            });
 
         if let Some(ver) = active.available_update.as_deref() {
             active
@@ -367,7 +369,7 @@ impl TrayHandle {
                     active.updating,
                     active.locale,
                 ));
-            active.update_item.set_enabled(unlocked && !active.updating);
+            active.update_item.set_enabled(can_update);
             if !active.update_item_visible
                 && active
                     .menu
@@ -413,8 +415,12 @@ impl TrayHandle {
             item.set_enabled(can_take_break);
         }
         #[cfg(not(feature = "msstore"))]
-        active.update_item.set_enabled(unlocked && !active.updating);
-        active.settings_item.set_enabled(unlocked);
+        active
+            .update_item
+            .set_enabled(can_enable_update_item(snapshot, active.updating));
+        active
+            .settings_item
+            .set_enabled(can_enable_settings_item(snapshot));
         active.quit_item.set_enabled(unlocked);
 
         if let Some(tooltip) = tray_tooltip_localized(snapshot, locale) {
@@ -435,6 +441,20 @@ impl TrayHandle {
 
         Ok(())
     }
+}
+
+const fn can_enable_settings_item(snapshot: &TraySnapshot) -> bool {
+    !snapshot.menu_locked && !matches!(snapshot.state, SchedulerState::Break | SchedulerState::Quit)
+}
+
+#[cfg(not(feature = "msstore"))]
+const fn can_enable_update_item(snapshot: &TraySnapshot, updating: bool) -> bool {
+    !updating
+        && !snapshot.menu_locked
+        && !matches!(
+            snapshot.state,
+            SchedulerState::PreBreak | SchedulerState::Break | SchedulerState::Quit
+        )
 }
 
 pub(crate) fn should_apply_snapshot(
@@ -1470,5 +1490,42 @@ mod tests {
             compute_macos_tooltip_origin(right_edge_icon, Some(screen), (240.0, 26.0)),
             (1266.0, 926.0)
         );
+    }
+
+    #[test]
+    fn tray_menu_item_enablement_matches_scheduler_guards() {
+        let all_states = [
+            SchedulerState::Start,
+            SchedulerState::Waiting,
+            SchedulerState::PreBreak,
+            SchedulerState::Break,
+            SchedulerState::Stopped,
+            SchedulerState::Quit,
+            SchedulerState::Resting,
+        ];
+        for state in all_states {
+            for menu_locked in [false, true] {
+                let mut snap = sample_snapshot(state, state != SchedulerState::Stopped);
+                snap.menu_locked = menu_locked;
+                assert_eq!(
+                    can_enable_settings_item(&snap),
+                    !menu_locked && !matches!(state, SchedulerState::Break | SchedulerState::Quit)
+                );
+                #[cfg(not(feature = "msstore"))]
+                for updating in [false, true] {
+                    assert_eq!(
+                        can_enable_update_item(&snap, updating),
+                        !updating
+                            && !menu_locked
+                            && !matches!(
+                                state,
+                                SchedulerState::PreBreak
+                                    | SchedulerState::Break
+                                    | SchedulerState::Quit
+                            )
+                    );
+                }
+            }
+        }
     }
 }

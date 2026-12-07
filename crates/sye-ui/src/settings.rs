@@ -492,6 +492,7 @@ pub struct SettingsUpdateConfig {
 #[derive(Clone, Default)]
 pub struct SettingsStatusConfig {
     pub initial_status: Option<StatusSnapshot>,
+    pub daemon_expected: bool,
     pub on_poll_status: Option<StatusPollCallback>,
 }
 
@@ -1959,6 +1960,38 @@ fn settings_main_window_options() -> MainWindowOptions {
     main_window
 }
 
+const REFOCUS_DELAY: Duration = Duration::from_millis(60);
+
+const fn should_focus_settings_window(
+    status: Option<&StatusSnapshot>,
+    daemon_expected: bool,
+) -> bool {
+    match status {
+        Some(StatusSnapshot {
+            state: SchedulerState::Break,
+            ..
+        }) => false,
+        Some(StatusSnapshot {
+            state: SchedulerState::PreBreak,
+            seconds_until_next_break,
+            ..
+        }) if *seconds_until_next_break <= 1 => false,
+        None if daemon_expected => false,
+        _ => true,
+    }
+}
+
+fn settings_main_window_options_for_status(
+    status: Option<&StatusSnapshot>,
+    daemon_expected: bool,
+) -> MainWindowOptions {
+    let mut opts = settings_main_window_options();
+    if !should_focus_settings_window(status, daemon_expected) {
+        opts.attributes.activate = Some(false);
+    }
+    opts
+}
+
 type PendingNativeReveal = Rc<RefCell<Option<(u64, [f32; 2], ThemeMode)>>>;
 type QueuedTheme = Rc<Cell<(u64, Option<ThemeMode>)>>;
 
@@ -2150,6 +2183,27 @@ pub(crate) fn build_settings_view_with_insights(
     )
 }
 
+fn apply_live_status(
+    live_status: Signal<Option<StatusSnapshot>>,
+    insights_ui: &InsightsUiState,
+    next: Option<StatusSnapshot>,
+) {
+    let mut reloaded = false;
+    if live_status.get_untracked() != next {
+        let prev_insights =
+            live_status.with_untracked(|s| s.as_ref().and_then(|snap| snap.insights.clone()));
+        let next_insights = next.as_ref().and_then(|snap| snap.insights.clone());
+        live_status.set(next);
+        if next_insights.is_some() && next_insights != prev_insights {
+            insights_ui.reload_data();
+            reloaded = true;
+        }
+    }
+    if !reloaded {
+        insights_ui.refresh_if_date_changed();
+    }
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "Internal builder wiring all Settings view hooks and optional window locale signal"
@@ -2166,14 +2220,10 @@ fn build_settings_view_inner(
     on_send_feedback: Option<FeedbackCallback>,
     window_locale: Option<Signal<Locale>>,
 ) -> impl IntoElement {
-    if quit_on_finish {
-        let main_win = current_window();
-        main_win.focus();
-        let focus_win = main_win;
-        drop(set_timeout(Duration::from_millis(60), move || {
-            focus_win.focus();
-        }));
-    }
+    let daemon_expected = status_config.daemon_expected || status_config.initial_status.is_some();
+    let initial_focus_allowed =
+        should_focus_settings_window(status_config.initial_status.as_ref(), daemon_expected);
+    let poll_immediately = status_config.initial_status.is_none();
 
     let initial_appearance = appearance_for_theme_mode(initial_vm.config.theme);
     let vm = signal(initial_vm);
@@ -2198,8 +2248,32 @@ fn build_settings_view_inner(
     }
 
     let insights_ui = InsightsUiState::load(insights_config);
-    let poll_immediately = status_config.initial_status.is_none();
     let live_status = signal(status_config.initial_status);
+    if quit_on_finish && initial_focus_allowed {
+        let main_win = current_window();
+        main_win.focus();
+        let focus_win = main_win;
+        if let Some(poll_status) = status_config.on_poll_status.clone() {
+            let refocus_live_status = live_status;
+            let refocus_insights_ui = insights_ui.clone();
+            spawn(async move {
+                timer(REFOCUS_DELAY).await;
+                let snapshot = blocking(move || poll_status()).await.ok().flatten();
+                let allow_refocus =
+                    should_focus_settings_window(snapshot.as_ref(), daemon_expected);
+                if snapshot.is_some() {
+                    apply_live_status(refocus_live_status, &refocus_insights_ui, snapshot);
+                }
+                if allow_refocus {
+                    focus_win.focus();
+                }
+            });
+        } else {
+            drop(set_timeout(REFOCUS_DELAY, move || {
+                focus_win.focus();
+            }));
+        }
+    }
     if let Some(poll_status) = status_config.on_poll_status {
         let poll_insights_ui = insights_ui.clone();
         let (tx, rx) = mpsc::channel();
@@ -2211,17 +2285,19 @@ fn build_settings_view_inner(
                     return;
                 }
                 let mut misses = 0_u32;
+                let send_sample = |snapshot: Option<StatusSnapshot>, misses: &mut u32| -> bool {
+                    // One slow IPC reply must not hide the pill for a poll cycle.
+                    *misses = if snapshot.is_some() { 0 } else { *misses + 1 };
+                    if snapshot.is_none() && *misses < STATUS_MISSES_BEFORE_HIDE {
+                        return true;
+                    }
+                    tx.send(snapshot).is_ok()
+                };
                 while matches!(
                     stop_rx.recv_timeout(STATUS_POLL_INTERVAL),
                     Err(mpsc::RecvTimeoutError::Timeout)
                 ) {
-                    let snapshot = poll_status();
-                    // One slow IPC reply must not hide the pill for a poll cycle.
-                    misses = if snapshot.is_some() { 0 } else { misses + 1 };
-                    if snapshot.is_none() && misses < STATUS_MISSES_BEFORE_HIDE {
-                        continue;
-                    }
-                    if tx.send(snapshot).is_err() {
+                    if !send_sample(poll_status(), &mut misses) {
                         break;
                     }
                 }
@@ -2233,20 +2309,7 @@ fn build_settings_view_inner(
                 latest = Some(snap);
             }
             if let Some(next) = latest {
-                let mut reloaded = false;
-                if live_status.get_untracked() != next {
-                    let prev_insights = live_status
-                        .with_untracked(|s| s.as_ref().and_then(|snap| snap.insights.clone()));
-                    let next_insights = next.as_ref().and_then(|snap| snap.insights.clone());
-                    live_status.set(next);
-                    if next_insights.is_some() && next_insights != prev_insights {
-                        poll_insights_ui.reload_data();
-                        reloaded = true;
-                    }
-                }
-                if !reloaded {
-                    poll_insights_ui.refresh_if_date_changed();
-                }
+                apply_live_status(live_status, &poll_insights_ui, next);
             }
         });
     }
@@ -2874,8 +2937,15 @@ fn SettingsRoot() -> impl IntoElement {
         .as_ref()
         .map_or(Locale::En, |launch| launch.vm.active_locale());
     let window_locale = signal(initial_locale);
+    let opts = initial_launch
+        .as_ref()
+        .map_or_else(settings_main_window_options, |launch| {
+            settings_main_window_options_for_status(
+                launch.status_config.initial_status.as_ref(),
+                launch.status_config.daemon_expected,
+            )
+        });
     let launch_slot = Rc::new(RefCell::new(initial_launch));
-    let opts = settings_main_window_options();
     nsh_core::element::desktop::window()
         .id("settings")
         .kind(WindowKind::Normal)
@@ -5261,6 +5331,7 @@ mod tests {
                 SettingsUpdateConfig::default(),
                 SettingsStatusConfig {
                     initial_status: initial,
+                    daemon_expected: false,
                     on_poll_status,
                 },
             )
@@ -5365,11 +5436,17 @@ mod tests {
         Ok(())
     }
 
+    static SETTINGS_ROOT_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn nsh_headless_settings_root_opens_visible_desktop_window_and_quits_on_close()
     -> Result<(), Box<dyn std::error::Error>> {
         use nsh_engine::{EngineConfig, Root};
         use nsh_testing::Headless;
+
+        let _root_guard = SETTINGS_ROOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let dir = RepoTempDir::new("headless-settings-root")?;
         let path = dir.file("settings-root.toml");
@@ -5680,6 +5757,331 @@ mod tests {
         app.press("Exercises")?;
         app.wait_for("Look far")?;
         drop(app);
+        Ok(())
+    }
+
+    #[test]
+    fn settings_window_skips_focus_and_activation_during_break() {
+        assert!(should_focus_settings_window(None, false));
+        assert_eq!(
+            settings_main_window_options_for_status(None, false)
+                .attributes
+                .activate,
+            None
+        );
+        assert!(!should_focus_settings_window(None, true));
+        assert_eq!(
+            settings_main_window_options_for_status(None, true)
+                .attributes
+                .activate,
+            Some(false)
+        );
+
+        let all_states = [
+            SchedulerState::Start,
+            SchedulerState::Waiting,
+            SchedulerState::PreBreak,
+            SchedulerState::Break,
+            SchedulerState::Stopped,
+            SchedulerState::Quit,
+            SchedulerState::Resting,
+        ];
+        for daemon_expected in [false, true] {
+            for state in all_states {
+                let snap = StatusSnapshot {
+                    state,
+                    enabled: state != SchedulerState::Stopped,
+                    next_break_type: None,
+                    next_break_name: None,
+                    seconds_until_next_break: 10,
+                    consecutive_skips: 0,
+                    daemon_version: None,
+                    insights: None,
+                };
+                let expect_focus = state != SchedulerState::Break;
+                assert_eq!(
+                    should_focus_settings_window(Some(&snap), daemon_expected),
+                    expect_focus
+                );
+                assert_eq!(
+                    settings_main_window_options_for_status(Some(&snap), daemon_expected)
+                        .attributes
+                        .activate,
+                    (!expect_focus).then_some(false)
+                );
+            }
+        }
+
+        for daemon_expected in [false, true] {
+            for seconds_until_next_break in [0_u64, 1, 2, 10] {
+                let snap = StatusSnapshot {
+                    state: SchedulerState::PreBreak,
+                    enabled: true,
+                    next_break_type: None,
+                    next_break_name: None,
+                    seconds_until_next_break,
+                    consecutive_skips: 0,
+                    daemon_version: None,
+                    insights: None,
+                };
+                let expect_focus = seconds_until_next_break > 1;
+                assert_eq!(
+                    should_focus_settings_window(Some(&snap), daemon_expected),
+                    expect_focus
+                );
+                assert_eq!(
+                    settings_main_window_options_for_status(Some(&snap), daemon_expected)
+                        .attributes
+                        .activate,
+                    (!expect_focus).then_some(false)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn nsh_headless_settings_root_suppresses_focus_during_break_and_last_second_of_pre_break()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+        use std::time::{Duration, Instant};
+
+        let _root_guard = SETTINGS_ROOT_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let dir = RepoTempDir::new("headless-settings-focus-suppression")?;
+
+        let launch_root =
+            |name: &str,
+             initial_status: Option<StatusSnapshot>,
+             daemon_expected: bool,
+             on_poll_status: Option<StatusPollCallback>|
+             -> Result<(Headless, Arc<AtomicU64>), Box<dyn std::error::Error>> {
+                let path = dir.file(name);
+                let vm = SettingsViewModel::load(path);
+                let options = settings_main_window_options_for_status(
+                    initial_status.as_ref(),
+                    daemon_expected,
+                );
+                {
+                    let mut guard = SETTINGS_LAUNCH.lock().map_err(|e| e.to_string())?;
+                    *guard = Some(SettingsLaunch {
+                        vm,
+                        outcome_sink: Arc::new(Mutex::new(None)),
+                        on_autostart_change: None,
+                        theme_hooks: ThemeTransitionHooks::default(),
+                        update_config: SettingsUpdateConfig::default(),
+                        status_config: SettingsStatusConfig {
+                            initial_status,
+                            daemon_expected,
+                            on_poll_status,
+                        },
+                        insights_config: SettingsInsightsConfig::default(),
+                        on_send_feedback: None,
+                        on_window_ready: None,
+                    });
+                }
+                let mut app = Headless::start(EngineConfig {
+                    viewport: Size::new(Points(920.0), Points(680.0)),
+                    environment: nsh_core::platform::Environment {
+                        os: nsh_core::platform::Os::MacOs,
+                        ..nsh_core::platform::Environment::default()
+                    },
+                    ..EngineConfig::new(Root::of::<SettingsRoot>().main_window(options))
+                })
+                .map_err(|e| e.to_string())?;
+                let focus_requests = Arc::new(AtomicU64::new(0));
+                let focus_counter = Arc::clone(&focus_requests);
+                app.observe(move |_step, batch| {
+                    for item in &batch.items {
+                        if let nsh_core::MountItem::Command {
+                            command: nsh_core::Command::Desktop(desktop),
+                            ..
+                        } = item
+                            && **desktop
+                                == nsh_core::desktop::DesktopCommand::Request(
+                                    nsh_core::desktop::WindowRequest::Focus,
+                                )
+                        {
+                            focus_counter.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                });
+                Ok((app, focus_requests))
+            };
+
+        let break_snap = StatusSnapshot {
+            state: SchedulerState::Break,
+            enabled: true,
+            next_break_type: None,
+            next_break_name: None,
+            seconds_until_next_break: 15,
+            consecutive_skips: 0,
+            daemon_version: None,
+            insights: None,
+        };
+        let (mut app, focus_requests) =
+            launch_root("case1-break.toml", Some(break_snap), true, None)?;
+        app.wait_for("Safe Your Eyes")?;
+        let state = app
+            .window_state("settings")?
+            .ok_or("expected settings window state in Break case")?;
+        assert!(state.visible && !state.focused);
+        assert_eq!(focus_requests.load(Ordering::SeqCst), 0);
+        std::thread::sleep(Duration::from_millis(80));
+        app.settle();
+        let state_after = app
+            .window_state("settings")?
+            .ok_or("expected settings window state after delay in Break case")?;
+        assert!(state_after.visible && !state_after.focused);
+        assert_eq!(focus_requests.load(Ordering::SeqCst), 0);
+        app.press_window_close("settings")?;
+        app.settle();
+        assert!(app.quit());
+
+        let pre_break_imminent = StatusSnapshot {
+            state: SchedulerState::PreBreak,
+            enabled: true,
+            next_break_type: None,
+            next_break_name: None,
+            seconds_until_next_break: 1,
+            consecutive_skips: 0,
+            daemon_version: None,
+            insights: None,
+        };
+        let (mut app, focus_requests) = launch_root(
+            "case2-pre-break-1s.toml",
+            Some(pre_break_imminent),
+            true,
+            None,
+        )?;
+        app.wait_for("Safe Your Eyes")?;
+        let state = app
+            .window_state("settings")?
+            .ok_or("expected settings window state in PreBreak 1s case")?;
+        assert!(state.visible && !state.focused);
+        assert_eq!(focus_requests.load(Ordering::SeqCst), 0);
+        std::thread::sleep(Duration::from_millis(80));
+        app.settle();
+        let state_after = app
+            .window_state("settings")?
+            .ok_or("expected settings window state after delay in PreBreak 1s case")?;
+        assert!(state_after.visible && !state_after.focused);
+        assert_eq!(focus_requests.load(Ordering::SeqCst), 0);
+        app.press_window_close("settings")?;
+        app.settle();
+        assert!(app.quit());
+
+        let (mut app, focus_requests) =
+            launch_root("case3-unknown-expected.toml", None, true, None)?;
+        app.wait_for("Safe Your Eyes")?;
+        let state = app
+            .window_state("settings")?
+            .ok_or("expected settings window state in None+daemon_expected case")?;
+        assert!(state.visible && !state.focused);
+        assert_eq!(focus_requests.load(Ordering::SeqCst), 0);
+        app.press_window_close("settings")?;
+        app.settle();
+        assert!(app.quit());
+
+        let poll_calls = Arc::new(AtomicU64::new(0));
+        let poll_counter = Arc::clone(&poll_calls);
+        let pre_break_early = StatusSnapshot {
+            state: SchedulerState::PreBreak,
+            enabled: true,
+            next_break_type: None,
+            next_break_name: None,
+            seconds_until_next_break: 5,
+            consecutive_skips: 0,
+            daemon_version: None,
+            insights: None,
+        };
+        let (mut app, focus_requests) = launch_root(
+            "case4-refocus-suppress-break.toml",
+            Some(pre_break_early.clone()),
+            true,
+            Some(Arc::new(move || {
+                std::thread::sleep(Duration::from_millis(35));
+                poll_counter.fetch_add(1, Ordering::SeqCst);
+                Some(StatusSnapshot {
+                    state: SchedulerState::Break,
+                    enabled: true,
+                    next_break_type: None,
+                    next_break_name: None,
+                    seconds_until_next_break: 20,
+                    consecutive_skips: 0,
+                    daemon_version: None,
+                    insights: None,
+                })
+            })),
+        )?;
+        app.wait_for("Safe Your Eyes")?;
+        let state = app
+            .window_state("settings")?
+            .ok_or("expected settings window state in Break suppression case")?;
+        assert!(state.visible && state.focused);
+        assert_eq!(focus_requests.load(Ordering::SeqCst), 1);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            app.settle();
+            if app.shows("Break active") && poll_calls.load(Ordering::SeqCst) >= 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        app.settle();
+        assert!(poll_calls.load(Ordering::SeqCst) >= 1);
+        assert!(app.shows("Break active"));
+        assert_eq!(focus_requests.load(Ordering::SeqCst), 1);
+        app.press_window_close("settings")?;
+        app.settle();
+        assert!(app.quit());
+
+        let slow_poll_calls = Arc::new(AtomicU64::new(0));
+        let slow_poll_counter = Arc::clone(&slow_poll_calls);
+        let (mut app, focus_requests) = launch_root(
+            "case5-refocus-slow-ipc-allows.toml",
+            Some(pre_break_early),
+            true,
+            Some(Arc::new(move || {
+                std::thread::sleep(Duration::from_millis(40));
+                slow_poll_counter.fetch_add(1, Ordering::SeqCst);
+                Some(StatusSnapshot {
+                    state: SchedulerState::PreBreak,
+                    enabled: true,
+                    next_break_type: None,
+                    next_break_name: None,
+                    seconds_until_next_break: 4,
+                    consecutive_skips: 0,
+                    daemon_version: None,
+                    insights: None,
+                })
+            })),
+        )?;
+        app.wait_for("Safe Your Eyes")?;
+        let state = app
+            .window_state("settings")?
+            .ok_or("expected settings window state in slow IPC refocus case")?;
+        assert!(state.visible && state.focused);
+        assert!(focus_requests.load(Ordering::SeqCst) >= 1);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            app.settle();
+            if focus_requests.load(Ordering::SeqCst) >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(slow_poll_calls.load(Ordering::SeqCst) >= 1);
+        assert_eq!(focus_requests.load(Ordering::SeqCst), 2);
+        app.press_window_close("settings")?;
+        app.settle();
+        assert!(app.quit());
+
         Ok(())
     }
 }

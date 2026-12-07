@@ -28,7 +28,7 @@ The Cargo workspace contains four crates and compiles into one binary named `saf
 8. On Linux and Windows, `TrayHandle` updates the native tray hover tooltip with the break countdown; on macOS, `TrayHandle` leaves `NSStatusBarButton.toolTip` unset and shows a lazy icon-anchored tooltip window only while the pointer hovers over the status item for at least 500ms, destroying that window as soon as hover ends or the menu opens.
 9. On macOS, `TrayHandle` runs a timer in `NSEventTrackingRunLoopMode` to update the countdown while the menu stays open.
 10. When the daemon needs to show a break overlay or the Settings window, the daemon resolves the executable symlink and starts a child process of `safe-your-eyes` with `--internal-overlay` or `--internal-settings`.
-11. The daemon ignores `OpenSettings` and `TrayEvent::Reopen` during `PreBreak`, `Break`, or when the tray menu is locked.
+11. The daemon does not open the Settings window during `Break`, during `Quit`, or when `strict_break` locks tray controls. The daemon also ignores `IpcCommand::OpenSettings`, `TrayEvent::OpenSettings`, and `TrayEvent::Reopen` when `Scheduler::is_break_imminent()` is `true`.
 12. When the child process exits, the operating system releases all graphics memory.
 
 ### 2.2 Safety and Build Rules
@@ -323,7 +323,7 @@ Status banners and destructive buttons pair `warning-muted` / `error-muted` fill
 - The Settings window uses `TitleBarStyle::Hidden` (`36pt` height) so the titlebar matches the active Cozy theme.
 - On macOS, the Floating Sage Sidebar places the window traffic lights inside its top-left area.
 - On Windows and Linux, the Settings window reserves reactive top-right clearance for native window controls.
-- The Settings window focuses itself on launch to appear in front of the active application.
+- The Settings window takes focus on launch to appear in front of the active application. It does not activate or take focus during `Break`, during the last second of `PreBreak`, or when the running daemon does not reply.
 - The Settings window opens directly in the saved `Config.theme` mode with zero flash.
 - The Floating Sage Sidebar has a matching `1px` border and switches between `Timing`, `Policies`, `Exercises`, `Insights`, and `About & Support`.
 - Switching Settings tabs resets the Form Card scroll offset to the top.
@@ -343,7 +343,7 @@ Status banners and destructive buttons pair `warning-muted` / `error-muted` fill
 
 1. When `Config.check_for_updates` is `true` and `--headless` is not set, the daemon checks for a newer stable GitHub Release on a background thread. The first check runs 15 seconds after startup if the cached check is due, and subsequent checks run every 12 hours. The daemon saves the result in `update.toml` next to `session.toml`.
 2. Update checks query the GitHub Releases API and fall back to the `releases/latest` redirect URL if the API fails. Draft releases and pre-release tags that contain `-` are ignored.
-3. When a newer stable release exists, `TrayHandle` inserts an `Update available (v<latest>)` item into the tray menu. The daemon polls `update.toml` every 500ms so a manual check in the Settings window updates the tray menu while the Settings window stays open. The item stays disabled while the menu is locked or while an update runs.
+3. When a newer stable release exists, `TrayHandle` inserts an `Update available (v<latest>)` item into the tray menu. The daemon polls `update.toml` every 500ms so a manual check in the Settings window updates the tray menu while the Settings window stays open. `TrayHandle` disables the item during `PreBreak`, `Break`, or `Quit`, when `strict_break` locks tray controls, or during an update. The daemon ignores `TrayEvent::UpdateApp` in those states or when `Scheduler::is_break_imminent()` is `true`.
 4. On Windows and Linux with a writable executable directory, triggering an update downloads the platform binary and `SHA256SUMS.txt` and verifies the SHA-256 checksum. After verification, the app replaces the executable atomically and restarts the daemon after it releases the IPC socket. On Windows, the app keeps the previous executable as a `.old` backup. The new daemon starts before the previous process stops, so the new daemon cannot delete the backup at that start. The app deletes the backup at the subsequent start.
 5. On macOS, on read-only installations, or after a self-update error, the app opens the public GitHub Pages download URL (`https://tunglt1810.github.io/safe-your-eyes/`). When Homebrew Cask is detected on macOS, the app also shows the `brew upgrade --cask safe-your-eyes` command.
 6. Building with the `msstore` Cargo feature (`--features msstore`) disables all in-app update behavior for Microsoft Store MSIX packages: the daemon does not run background update checks or binary replacement, `TrayHandle` omits the update menu item, the sidebar omits the update badge, and the `About & Support` tab shows `"Updates are managed by Microsoft Store."` while keeping the `Support Safe Your Eyes` section.
@@ -407,7 +407,7 @@ This section lists the operating system and framework limits that the code works
 10. On macOS 27, `NSToolTipManager` can leave the `NSStatusItem` tooltip on screen after sleep and wake or after a fast pointer pass. It also moves the tooltip to the pointer on `setToolTip:`. `TrayHandle` does not set a native tooltip on macOS.
 11. `UNUserNotificationCenter` shows a new animated banner for each countdown update, and temporary banners hide after about 5 seconds. `OsNotifier` uses its own `NSPanel` banner instead.
 12. A panel that is released inside its own `mouseDown:` handler frees the object that runs the handler. The banner hides first and releases the panel later. The banner accepts the first mouse click, so one click activates a pre-break action button (or dismisses a transient notice) while another app is active.
-13. `NSApplication::activate()` has no effect after the tray menu closes. The Settings window requests `Activation::Take` at first display and again after AppKit ends menu tracking.
+13. `NSApplication::activate()` has no effect after the tray menu closes. The Settings window requests `Activation::Take` at first display and again after AppKit ends menu tracking, unless a `Break` is active, `PreBreak` is in its last second, or the running daemon does not reply.
 14. The Settings window passes the saved theme to `Root` and `AppOptions` to avoid a first-frame flash, and resets the `NSApplication` and `NSWindow` appearance to `None` when switching back to `System` so the window follows the operating system color scheme.
 15. A native titled window without `NSToolbar` has a 16pt corner radius. The Cozy radius scale and the 8pt outer Settings padding use this value.
 16. `launchd` can stop the process when `launchctl` removes a running job. `sye-platform` deletes the legacy plist before it runs `launchctl`.

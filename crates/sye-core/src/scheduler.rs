@@ -328,6 +328,22 @@ impl<C: Clock> Scheduler<C> {
     }
 
     #[must_use]
+    pub fn is_break_imminent(&self) -> bool {
+        match self.state {
+            SchedulerState::Break => true,
+            SchedulerState::PreBreak => self.now_mono_ms() >= self.next_break_at_ms,
+            SchedulerState::Waiting => {
+                self.config.pre_break_warning_secs == 0
+                    && self.now_mono_ms() >= self.next_break_at_ms
+            }
+            SchedulerState::Start
+            | SchedulerState::Stopped
+            | SchedulerState::Resting
+            | SchedulerState::Quit => false,
+        }
+    }
+
+    #[must_use]
     pub fn tick_with_policies(
         &mut self,
         current_idle: Option<Duration>,
@@ -988,10 +1004,26 @@ impl<C: Clock> Scheduler<C> {
         current_non_schedule.language = new_cfg.language;
         current_non_schedule.check_for_updates = new_cfg.check_for_updates;
         if new_cfg == current_non_schedule {
+            let banner_appearance_changed =
+                self.config.theme != new_cfg.theme || self.config.language != new_cfg.language;
             self.config.autostart = new_cfg.autostart;
             self.config.theme = new_cfg.theme;
             self.config.language = new_cfg.language;
             self.config.check_for_updates = new_cfg.check_for_updates;
+            if banner_appearance_changed
+                && self.state == SchedulerState::PreBreak
+                && self.pre_break_notification_active
+            {
+                let now = self.now_mono_ms();
+                return match self.pre_break_hold {
+                    Some(hold) if now < hold.cap_ms => {
+                        self.pre_break_notify_actions(hold.remaining_ms, true)
+                    }
+                    Some(hold) => self.release_pre_break_hold(hold.cap_ms),
+                    None => self
+                        .pre_break_notify_actions(self.next_break_at_ms.saturating_sub(now), false),
+                };
+            }
             return Vec::new();
         }
 
@@ -3812,5 +3844,156 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn is_break_imminent_tracks_break_expired_pre_break_held_cap_and_zero_warning_waiting() {
+        let clock = FakeClock::default();
+        let mut sched = Scheduler::new(test_config(), &clock, 1);
+        assert!(!sched.is_break_imminent());
+
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        assert_eq!(sched.state(), SchedulerState::Waiting);
+        clock.advance_secs(900);
+        // Warning > 0 enters PreBreak before Break, so Waiting is never break-imminent.
+        assert!(!sched.is_break_imminent());
+
+        let _ = sched.tick();
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+        assert!(!sched.is_break_imminent());
+
+        clock.advance_secs(9);
+        assert!(!sched.is_break_imminent());
+
+        clock.advance_secs(1);
+        assert!(sched.is_break_imminent());
+
+        // Held PreBreak stays non-imminent across the hold cap until cap + remaining elapses.
+        let held_clock = FakeClock::default();
+        let mut held_sched = Scheduler::new(test_config(), &held_clock, 1);
+        let _ = into_pre_break(&mut held_sched, &held_clock);
+        let _ = held_sched.handle_event(SchedulerEvent::PreBreakHold { held: true });
+        held_clock.advance_secs(30);
+        assert!(!held_sched.is_break_imminent());
+        held_clock.advance_secs(33);
+        let _ = held_sched.tick();
+        assert_eq!(held_sched.state(), SchedulerState::PreBreak);
+        assert!(!held_sched.is_break_imminent());
+        held_clock.advance_secs(7);
+        assert!(held_sched.is_break_imminent());
+
+        // Break is always imminent; Stopped, Resting, and Quit are never imminent.
+        let _ = held_sched.tick();
+        assert_eq!(held_sched.state(), SchedulerState::Break);
+        assert!(held_sched.is_break_imminent());
+
+        let _ = held_sched.handle_event(SchedulerEvent::Disable {
+            duration_secs: None,
+        });
+        assert_eq!(held_sched.state(), SchedulerState::Stopped);
+        assert!(!held_sched.is_break_imminent());
+
+        let _ = held_sched.handle_event(SchedulerEvent::Enable);
+        let _ = held_sched.handle_event(SchedulerEvent::EnterResting);
+        assert_eq!(held_sched.state(), SchedulerState::Resting);
+        assert!(!held_sched.is_break_imminent());
+
+        let _ = held_sched.handle_event(SchedulerEvent::Quit);
+        assert_eq!(held_sched.state(), SchedulerState::Quit);
+        assert!(!held_sched.is_break_imminent());
+
+        // Waiting with pre_break_warning_secs == 0 jumps straight to Break at next_break_at_ms.
+        let zero_clock = FakeClock::default();
+        let mut zero_cfg = test_config();
+        zero_cfg.pre_break_warning_secs = 0;
+        let mut zero_sched = Scheduler::new(zero_cfg, &zero_clock, 1);
+        let _ = zero_sched.handle_event(SchedulerEvent::Start);
+        zero_clock.advance_secs(899);
+        assert!(!zero_sched.is_break_imminent());
+        zero_clock.advance_secs(1);
+        assert!(zero_sched.is_break_imminent());
+    }
+
+    #[test]
+    fn reload_config_theme_and_language_refresh_active_and_held_pre_break_banner() {
+        let clock = FakeClock::default();
+        let base_cfg = test_config();
+        let mut sched = Scheduler::new(base_cfg.clone(), &clock, 1);
+        let _ = into_pre_break(&mut sched, &clock);
+        clock.advance_secs(2);
+
+        let mut dark_cfg = base_cfg;
+        dark_cfg.theme = crate::config::ThemeMode::Dark;
+        let theme_actions = sched.handle_event(SchedulerEvent::ReloadConfig(dark_cfg.clone()));
+        assert_eq!(notify_secs_held(&theme_actions), Some((8, false)));
+        assert_eq!(sched.state(), SchedulerState::PreBreak);
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 8);
+        sched.assert_invariants();
+
+        // Autostart-only change does not re-emit NotifyPreBreak.
+        let mut autostart_cfg = dark_cfg.clone();
+        autostart_cfg.autostart = !dark_cfg.autostart;
+        assert!(
+            sched
+                .handle_event(SchedulerEvent::ReloadConfig(autostart_cfg.clone()))
+                .is_empty()
+        );
+        sched.assert_invariants();
+
+        // Held PreBreak preserves hold state and remaining seconds on language change.
+        let _ = sched.handle_event(SchedulerEvent::PreBreakHold { held: true });
+        clock.advance_secs(5);
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 8);
+
+        let mut vi_cfg = autostart_cfg;
+        vi_cfg.language = crate::i18n::LanguageMode::Vi;
+        let lang_actions = sched.handle_event(SchedulerEvent::ReloadConfig(vi_cfg.clone()));
+        assert_eq!(notify_secs_held(&lang_actions), Some((8, true)));
+        assert_eq!(sched.active_locale(), Locale::Vi);
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 8);
+        sched.assert_invariants();
+
+        // Held PreBreak whose 60s cap elapsed before tick() releases hold cleanly without duplicate notifications.
+        clock.advance_secs(57);
+        let mut system_cfg = vi_cfg;
+        system_cfg.theme = crate::config::ThemeMode::System;
+        let expired_cap_actions =
+            sched.handle_event(SchedulerEvent::ReloadConfig(system_cfg.clone()));
+        assert_eq!(notify_secs_held(&expired_cap_actions), Some((6, false)));
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 6);
+        assert!(sched.tick().is_empty());
+        sched.assert_invariants();
+
+        // Held PreBreak whose cap + remaining both elapsed emits no stale banner on theme change.
+        let _ = sched.handle_event(SchedulerEvent::PreBreakHold { held: true });
+        clock.advance_secs(6);
+        let mut light_cfg = system_cfg;
+        light_cfg.theme = crate::config::ThemeMode::Light;
+        assert!(
+            sched
+                .handle_event(SchedulerEvent::ReloadConfig(light_cfg))
+                .is_empty()
+        );
+        sched.assert_invariants();
+
+        // Silent PreBreak (pre_break_notification_active == false) does not show a banner on theme change.
+        let silent_clock = FakeClock::default();
+        let silent_cfg = zero_warning_smart_pause_config();
+        let mut silent_sched = Scheduler::new(silent_cfg.clone(), &silent_clock, 1);
+        let _ = silent_sched.handle_event(SchedulerEvent::Start);
+        silent_clock.advance_secs(900);
+        let _ = silent_sched.tick_with_policies(Some(Duration::ZERO), None);
+        assert_eq!(silent_sched.state(), SchedulerState::PreBreak);
+        assert!(!silent_sched.pre_break_notification_active);
+
+        let mut silent_dark = silent_cfg;
+        silent_dark.theme = crate::config::ThemeMode::Dark;
+        assert!(
+            silent_sched
+                .handle_event(SchedulerEvent::ReloadConfig(silent_dark))
+                .is_empty()
+        );
+        assert!(!silent_sched.pre_break_notification_active);
+        silent_sched.assert_invariants();
     }
 }

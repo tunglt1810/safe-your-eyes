@@ -1305,6 +1305,7 @@ mod tests {
                 false,
                 SettingsStatusConfig {
                     initial_status: Some(fixture.initial),
+                    daemon_expected: false,
                     on_poll_status: Some(Arc::new(move || {
                         fixture.source.lock().ok().and_then(|g| g.clone())
                     })),
@@ -1422,6 +1423,7 @@ mod tests {
                 false,
                 SettingsStatusConfig {
                     initial_status: Some(fixture.snap),
+                    daemon_expected: false,
                     on_poll_status: Some(Arc::new(move || Some(snap_clone.clone()))),
                 },
                 SettingsInsightsConfig {

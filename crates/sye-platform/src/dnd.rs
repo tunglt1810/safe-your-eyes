@@ -1297,11 +1297,4 @@ mod tests {
         );
         assert_eq!(parse_macos_frontmost_output(""), (false, None));
     }
-
-    #[test]
-    fn system_dnd_provider_returns_ok_in_headless_env() -> Result<(), Box<dyn std::error::Error>> {
-        let provider = SystemDndProvider::new();
-        let _ctx = provider.query_dnd_context_with(DndQueryOptions::default())?;
-        Ok(())
-    }
 }

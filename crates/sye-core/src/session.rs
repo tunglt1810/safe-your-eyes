@@ -109,22 +109,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn session_state_toml_round_trip() -> Result<(), Box<dyn std::error::Error>> {
-        let state = SessionState {
-            schema_version: SESSION_SCHEMA_VERSION,
-            short_index: 3,
-            long_index: 1,
-            long_remaining_secs: Some(1800),
-            consecutive_skips: 2,
-            saved_at_unix_secs: Some(1_700_000_000),
-        };
-        let encoded = state.to_toml_string()?;
-        let decoded = SessionState::from_toml_str(&encoded)?;
-        assert_eq!(decoded, state);
-        Ok(())
-    }
-
-    #[test]
     fn session_state_rejects_wrong_schema_and_falls_back_on_corrupt_file()
     -> Result<(), Box<dyn std::error::Error>> {
         let wrong_version = SessionState::from_toml_str("schema_version = 42\n");
@@ -157,7 +141,10 @@ mod tests {
         let saved = repo_tmp.join("session.toml");
         let custom = SessionState {
             short_index: 2,
+            long_index: 2,
+            long_remaining_secs: Some(900),
             consecutive_skips: 1,
+            saved_at_unix_secs: Some(1_700_000_000),
             ..SessionState::default()
         };
         custom.save_to_path(&saved)?;

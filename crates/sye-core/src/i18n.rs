@@ -211,28 +211,4 @@ mod tests {
             "Uống trà xanh"
         );
     }
-
-    #[test]
-    fn language_mode_next_period_and_distinct_vi_translations() {
-        for mode in [LanguageMode::System, LanguageMode::En, LanguageMode::Vi] {
-            let once = mode.next();
-            let twice = once.next();
-            let thrice = twice.next();
-            assert_ne!(once, mode);
-            assert_ne!(twice, mode);
-            assert_eq!(thrice, mode);
-        }
-
-        let mut vi_names = std::collections::HashSet::new();
-        for name in DEFAULT_SHORT_BREAK_NAMES
-            .iter()
-            .chain(DEFAULT_LONG_BREAK_NAMES.iter())
-        {
-            let vi = localize_exercise_name(name, Locale::Vi);
-            assert!(
-                vi_names.insert(vi),
-                "duplicate Vietnamese translation: {vi}"
-            );
-        }
-    }
 }

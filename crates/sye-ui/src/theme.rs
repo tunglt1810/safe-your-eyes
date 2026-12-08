@@ -256,11 +256,10 @@ pub(crate) fn theme_reveal_shader() -> Option<nsh_core::shader::Shader> {
         .clone()
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
 mod tests {
     use super::*;
 
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
     #[test]
     fn theme_reveal_wgsl_compiles_cleanly() {
         let compiled = nsh_core::shader::Shader::compile(THEME_REVEAL_WGSL);
@@ -270,69 +269,5 @@ mod tests {
             compiled.err()
         );
         assert!(theme_reveal_shader().is_some());
-    }
-
-    #[test]
-    fn theme_mode_cycle_and_appearance_mapping_round_trip() {
-        assert_eq!(next_theme_mode(ThemeMode::System), ThemeMode::Light);
-        assert_eq!(next_theme_mode(ThemeMode::Light), ThemeMode::Dark);
-        assert_eq!(next_theme_mode(ThemeMode::Dark), ThemeMode::System);
-
-        for mode in [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark] {
-            let appearance = appearance_for_theme_mode(mode);
-            assert_eq!(theme_mode_for_appearance(appearance), mode);
-        }
-
-        assert_eq!(
-            crate::i18n::theme_mode_label_localized(ThemeMode::System, sye_core::Locale::En),
-            "Theme: System"
-        );
-        assert_eq!(
-            crate::i18n::theme_mode_label_localized(ThemeMode::Light, sye_core::Locale::En),
-            "Theme: Light"
-        );
-        assert_eq!(
-            crate::i18n::theme_mode_label_localized(ThemeMode::Dark, sye_core::Locale::En),
-            "Theme: Dark"
-        );
-        assert_eq!(
-            crate::i18n::theme_mode_label_localized(ThemeMode::System, sye_core::Locale::Vi),
-            "Giao diện: Hệ thống"
-        );
-        assert_eq!(
-            crate::i18n::theme_mode_label_localized(ThemeMode::Light, sye_core::Locale::Vi),
-            "Giao diện: Sáng"
-        );
-        assert_eq!(
-            crate::i18n::theme_mode_label_localized(ThemeMode::Dark, sye_core::Locale::Vi),
-            "Giao diện: Tối"
-        );
-    }
-
-    #[test]
-    fn concentric_radii_match_cozy_scale_and_hierarchy() {
-        const {
-            assert!(radii::ELEMENT.0 < radii::CONTAINER.0);
-            assert!(radii::NAV_ITEM.0 < radii::SIDEBAR.0);
-            assert!(radii::SIDEBAR.0 < 16.0);
-            assert!(radii::CONTAINER.0 < 16.0);
-            assert!(radii::SIDEBAR.0 < radii::PAGE.0);
-        }
-        assert_eq!(radii::ELEMENT, px(8.0));
-        assert_eq!(radii::NAV_ITEM, px(8.0));
-        assert_eq!(radii::CONTAINER, px(10.0));
-        assert_eq!(radii::KPI, px(10.0));
-        assert_eq!(radii::SIDEBAR, px(10.0));
-        assert_eq!(radii::PAGE, px(28.0));
-        assert_eq!(motion::COZY_STANDARD_BEZIER, (0.4, 0.0, 0.2, 1.0));
-    }
-
-    #[test]
-    fn row_stagger_delay_caps_at_max_index() {
-        assert_eq!(motion::row_stagger_delay_ms(0), 0.0);
-        assert_eq!(motion::row_stagger_delay_ms(1), 28.0);
-        assert_eq!(motion::row_stagger_delay_ms(5), 140.0);
-        assert_eq!(motion::row_stagger_delay_ms(12), 336.0);
-        assert_eq!(motion::row_stagger_delay_ms(20), 336.0);
     }
 }

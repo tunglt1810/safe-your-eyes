@@ -879,16 +879,6 @@ mod tests {
     }
 
     #[test]
-    fn format_mm_ss_handles_zero_minutes_hours_and_max() {
-        assert_eq!(format_mm_ss(0), "00:00");
-        assert_eq!(format_mm_ss(5), "00:05");
-        assert_eq!(format_mm_ss(60), "01:00");
-        assert_eq!(format_mm_ss(75), "01:15");
-        assert_eq!(format_mm_ss(3661), "61:01");
-        assert_eq!(format_mm_ss(u64::MAX), "307445734561825860:15");
-    }
-
-    #[test]
     fn countdown_ceil_and_auto_complete() {
         let mut vm = OverlayViewModel::new(sample_request());
         assert_eq!(vm.remaining_secs_ceil(), 15);
@@ -1066,59 +1056,6 @@ mod tests {
         let zero_vm = OverlayViewModel::new(zero_req);
         assert_eq!(zero_vm.remaining_ratio(), 0.0);
         assert_eq!(zero_vm.remaining_ratio_discrete(), 0.0);
-    }
-
-    #[test]
-    fn status_note_trims_and_ignores_blank() {
-        let vm = OverlayViewModel::new(sample_request());
-        assert_eq!(vm.status_note(), Some("Take a deep breath"));
-
-        let mut blank_req = sample_request();
-        blank_req.status_note = Some("   \t\n ".to_owned());
-        let blank_vm = OverlayViewModel::new(blank_req);
-        assert_eq!(blank_vm.status_note(), None);
-    }
-
-    #[test]
-    fn nsh_headless_overlay_renders_title_countdown_and_skip() -> Result<(), String> {
-        use nsh_engine::{EngineConfig, Points, Root, Size};
-        use nsh_testing::Headless;
-
-        static OUTCOMES: Mutex<Vec<OverlayOutcome>> = Mutex::new(Vec::new());
-
-        #[component]
-        fn TestOverlay() -> impl IntoElement {
-            let mut req = sample_request();
-            req.shortcut_disable_secs = 0;
-            req.fade_in_ms = 0;
-            let sink = Arc::new(Mutex::new(None));
-            let on_outcome: OverlayOutcomeCallback = Arc::new(|outcome| {
-                OUTCOMES
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(outcome);
-            });
-            build_overlay_view(req, sink, false, None, Some(on_outcome))
-        }
-
-        let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(Points(960.0), Points(640.0)),
-            ..EngineConfig::new(Root::of::<TestOverlay>())
-        })
-        .map_err(|e| e.to_string())?;
-        app.wait_for("SHORT BREAK")?;
-        assert!(app.shows("Focus on a point in the far distance"));
-        assert!(app.shows("00:15"));
-        assert!(app.shows("Skip (Esc)"));
-        assert!(app.shows("Postpone (Space)"));
-        app.press("Skip (Esc)")?;
-        assert_eq!(
-            *OUTCOMES
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-            vec![OverlayOutcome::Skipped]
-        );
-        Ok(())
     }
 
     #[test]

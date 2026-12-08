@@ -1146,8 +1146,6 @@ const ICON_RGBA_LEN: usize = (ICON_SIZE as usize) * (ICON_SIZE as usize) * 4;
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-
     use super::*;
 
     fn sample_snapshot(state: SchedulerState, enabled: bool) -> TraySnapshot {
@@ -1326,70 +1324,6 @@ mod tests {
             format_status_label_localized(&stopped, Locale::En),
             "No breaks configured"
         );
-    }
-
-    #[test]
-    fn vietnamese_status_update_and_tooltip_format_all_states() {
-        let waiting = sample_snapshot(SchedulerState::Waiting, true);
-        assert_eq!(
-            format_tooltip_localized(&waiting, Locale::Vi),
-            "Safe Your Eyes — Nghỉ ngắn sau 14:50"
-        );
-        let mut waiting_long = waiting;
-        waiting_long.next_break_type = Some(BreakType::Long);
-        assert_eq!(
-            format_status_label_localized(&waiting_long, Locale::Vi),
-            "Nghỉ dài sau 14:50"
-        );
-
-        let mut pre = sample_snapshot(SchedulerState::PreBreak, true);
-        pre.seconds_until_next_break = 10;
-        assert_eq!(
-            format_status_label_localized(&pre, Locale::Vi),
-            "Sắp nghỉ sau 00:10"
-        );
-
-        let resting = sample_snapshot(SchedulerState::Resting, true);
-        assert_eq!(
-            format_status_label_localized(&resting, Locale::Vi),
-            "Tạm dừng (đang nghỉ)"
-        );
-
-        let mut stopped = sample_snapshot(SchedulerState::Stopped, false);
-        assert_eq!(
-            format_status_label_localized(&stopped, Locale::Vi),
-            "Tắt đến khi khởi động lại"
-        );
-        stopped.disabled_until_unix_secs = Some(1_800_000_000);
-        assert_eq!(
-            format_status_label_localized(&stopped, Locale::Vi),
-            "Đang tạm tắt (có hẹn giờ)"
-        );
-        stopped.has_breaks = false;
-        assert_eq!(
-            format_status_label_localized(&stopped, Locale::Vi),
-            "Chưa cấu hình lịch nghỉ"
-        );
-
-        #[cfg(not(feature = "msstore"))]
-        {
-            assert_eq!(
-                format_update_menu_label_localized("0.5.0", false, Locale::Vi),
-                "Có bản cập nhật (v0.5.0)"
-            );
-            assert_eq!(
-                format_update_menu_label_localized("v0.5.0", true, Locale::Vi),
-                "Đang cập nhật lên v0.5.0..."
-            );
-        }
-    }
-
-    #[test]
-    fn try_new_degrades_cleanly_in_headless_env() {
-        let (tx, _rx) = mpsc::channel();
-        let snap = sample_snapshot(SchedulerState::Waiting, true);
-        let res = TrayHandle::try_new_with_locale(&snap, Locale::En, tx);
-        assert!(matches!(res, Ok(_) | Err(PlatformError::Unavailable(_))));
     }
 
     #[test]

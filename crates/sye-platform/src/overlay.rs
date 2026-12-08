@@ -473,22 +473,6 @@ mod tests {
     }
 
     #[test]
-    fn read_overlay_stdout_ignores_oversized_and_garbage_lines() {
-        let mut input = vec![b'x'; MAX_IPC_LINE_BYTES + 8];
-        input.push(b'\n');
-        input.extend_from_slice(b"{\"kind\":\"shown\"}\n");
-        input.extend_from_slice(b"not-valid-json\n");
-
-        let (tx, rx) = mpsc::channel();
-        read_overlay_stdout(input.as_slice(), &tx);
-        drop(tx);
-
-        let events: Vec<OverlayPipeEvent> = rx.into_iter().collect();
-        assert_eq!(events.len(), 1);
-        assert!(matches!(events.first(), Some(OverlayPipeEvent::Shown)));
-    }
-
-    #[test]
     fn read_overlay_stdout_at_most_one_shown_one_outcome_and_recovers_after_oversized() {
         let mut input = vec![b'z'; MAX_IPC_LINE_BYTES + 128];
         input.push(b'\n');

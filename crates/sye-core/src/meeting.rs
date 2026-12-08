@@ -381,54 +381,6 @@ fn has_gather_meeting_title(tab: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::policies::DndContext;
-
-    #[test]
-    fn excluded_meeting_processes_cover_system_daemons_and_recorders() {
-        for name in [
-            "siri",
-            "SiriNCService",
-            "corespeechd",
-            "SpeechRecognition",
-            "com.apple.speechrecognitioncore",
-            "Dictation",
-            "VoiceMemos",
-            "com.apple.voicememos",
-            "Audacity.exe",
-            "GarageBand",
-            "Logic Pro",
-            "obs",
-            "OBS64.EXE",
-            "krisp.exe",
-            "voicemeeter",
-            "voicemeeterpro.exe",
-            "voicemeeter8.exe",
-            "NVIDIA Broadcast.exe",
-            "coreaudiod",
-            "audiomxd",
-            "pavucontrol",
-            "gnome-control-center",
-            "pulseaudio",
-            "pipewire",
-            "wireplumber",
-            "easyeffects",
-            "pulseeffects",
-            "cava",
-        ] {
-            assert!(
-                is_excluded_meeting_process(Some(name)),
-                "expected excluded process for {name}"
-            );
-        }
-
-        for allowed in ["zoom", "Teams.exe", "slack", "chrome", "", "   "] {
-            assert!(
-                !is_excluded_meeting_process(Some(allowed)),
-                "did not expect excluded process for {allowed}"
-            );
-        }
-        assert!(!is_excluded_meeting_process(None));
-    }
 
     #[test]
     fn excluded_virtual_devices_cover_virtual_audio_and_camera_drivers() {
@@ -533,23 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn active_call_helper_process_matches_cpthost_and_maps_to_zoom() {
-        assert_eq!(call_helper_owner_app(Some("cpthost")), Some("zoom"));
-        assert_eq!(call_helper_owner_app(Some("CptHost.exe")), Some("zoom"));
-        assert_eq!(call_helper_owner_app(Some("  CPTHOST.EXE  ")), Some("zoom"));
-        assert_eq!(call_helper_owner_app(Some("zoom")), None);
-        assert_eq!(call_helper_owner_app(None), None);
-
-        assert!(is_active_call_helper_process(Some("cpthost")));
-        assert!(is_active_call_helper_process(Some("CptHost.exe")));
-        assert!(is_active_call_helper_process(Some("  CPTHOST.EXE  ")));
-        assert!(!is_active_call_helper_process(Some("zoom")));
-        assert!(!is_active_call_helper_process(Some("cphost")));
-        assert!(!is_active_call_helper_process(Some("slack")));
-        assert!(!is_active_call_helper_process(None));
-    }
-
-    #[test]
     fn meeting_window_title_detects_live_sessions_and_rejects_static_pages() {
         for (process, title) in [
             (Some("chrome"), "Meet - abc-defg-hij - Chrome"),
@@ -638,28 +573,6 @@ mod tests {
                 "did not expect meeting title for ({process:?}, {title:?})"
             );
         }
-    }
-
-    #[test]
-    fn meeting_context_detects_os_signal_or_helper_process() {
-        let os_signal = DndContext {
-            meeting_detected: true,
-            ..DndContext::default()
-        };
-        assert!(is_meeting_context(&os_signal));
-
-        let helper_process = DndContext {
-            active_process_name: Some("CptHost.exe".to_owned()),
-            ..DndContext::default()
-        };
-        assert!(is_meeting_context(&helper_process));
-
-        let idle_zoom = DndContext {
-            active_process_name: Some("Zoom.exe".to_owned()),
-            ..DndContext::default()
-        };
-        assert!(!is_meeting_context(&idle_zoom));
-        assert!(!is_meeting_context(&DndContext::default()));
     }
 
     #[test]

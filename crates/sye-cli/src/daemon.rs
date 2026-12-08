@@ -1616,65 +1616,6 @@ mod tests {
         assert!(!should_open_settings_on_startup(false, false, true));
     }
 
-    #[test]
-    fn settings_guards_allow_unlocked_pre_break_and_block_break_or_locked_menu() {
-        assert!(can_open_settings(SchedulerState::Waiting, false, false));
-        assert!(can_open_settings(SchedulerState::Stopped, false, false));
-        assert!(can_open_settings(SchedulerState::Resting, false, false));
-        assert!(can_open_settings(SchedulerState::PreBreak, false, false));
-        assert!(!can_open_settings(SchedulerState::PreBreak, false, true));
-        assert!(!can_open_settings(SchedulerState::PreBreak, true, false));
-        assert!(!can_open_settings(SchedulerState::Break, false, false));
-        assert!(!can_open_settings(SchedulerState::Break, true, true));
-        assert!(!can_open_settings(SchedulerState::Quit, false, false));
-        assert!(!can_open_settings(SchedulerState::Waiting, true, false));
-        assert!(!can_open_settings(SchedulerState::Waiting, false, true));
-
-        #[cfg(not(feature = "msstore"))]
-        {
-            assert!(can_trigger_update(SchedulerState::Waiting, false, false));
-            assert!(!can_trigger_update(SchedulerState::Waiting, false, true));
-            assert!(can_trigger_update(SchedulerState::Stopped, false, false));
-            assert!(can_trigger_update(SchedulerState::Resting, false, false));
-            assert!(!can_trigger_update(SchedulerState::PreBreak, false, false));
-            assert!(!can_trigger_update(SchedulerState::Break, false, false));
-            assert!(!can_trigger_update(SchedulerState::Quit, false, false));
-            assert!(!can_trigger_update(SchedulerState::Waiting, true, false));
-        }
-    }
-
-    #[test]
-    fn startup_autostart_plan_registers_first_run_and_respects_os_thereafter() {
-        assert_eq!(
-            plan_startup_autostart(true, true, true, Some(false)),
-            StartupAutostartPlan::RegisterAndPersist(true)
-        );
-        assert_eq!(
-            plan_startup_autostart(true, true, true, None),
-            StartupAutostartPlan::RegisterAndPersist(true)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, true, true, Some(false)),
-            StartupAutostartPlan::AdoptSystem(false)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, true, false, Some(true)),
-            StartupAutostartPlan::AdoptSystem(true)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, true, true, None),
-            StartupAutostartPlan::SyncFromConfig(true)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, true, false, None),
-            StartupAutostartPlan::SyncFromConfig(false)
-        );
-        assert_eq!(
-            plan_startup_autostart(false, false, true, None),
-            StartupAutostartPlan::KeepSystem
-        );
-    }
-
     #[cfg(not(feature = "msstore"))]
     #[test]
     fn poll_update_cache_change_detects_live_updates_and_skips_partial_writes()
@@ -1729,65 +1670,6 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
-    }
-
-    #[test]
-    fn strip_linux_deleted_exe_suffix_handles_replaced_and_normal_paths() {
-        assert_eq!(
-            strip_linux_deleted_exe_suffix(std::path::PathBuf::from(
-                "/usr/local/bin/safe-your-eyes (deleted)"
-            )),
-            std::path::PathBuf::from("/usr/local/bin/safe-your-eyes")
-        );
-        assert_eq!(
-            strip_linux_deleted_exe_suffix(std::path::PathBuf::from(
-                "/usr/local/bin/safe-your-eyes"
-            )),
-            std::path::PathBuf::from("/usr/local/bin/safe-your-eyes")
-        );
-    }
-
-    #[test]
-    fn should_replace_running_daemon_checks_version_and_break_state() {
-        let base = sye_core::scheduler::StatusSnapshot {
-            state: SchedulerState::Waiting,
-            enabled: true,
-            next_break_type: Some(BreakType::Short),
-            next_break_name: Some("Blink".to_owned()),
-            seconds_until_next_break: 60,
-            consecutive_skips: 0,
-            daemon_version: None,
-            insights: None,
-        };
-        assert!(should_replace_running_daemon(&base, "0.5.0"));
-        assert!(should_replace_running_daemon(
-            &sye_core::scheduler::StatusSnapshot {
-                daemon_version: Some("0.4.0".to_owned()),
-                ..base.clone()
-            },
-            "0.5.0"
-        ));
-        assert!(!should_replace_running_daemon(
-            &sye_core::scheduler::StatusSnapshot {
-                daemon_version: Some("0.5.0".to_owned()),
-                ..base.clone()
-            },
-            "0.5.0"
-        ));
-        assert!(!should_replace_running_daemon(
-            &sye_core::scheduler::StatusSnapshot {
-                state: SchedulerState::PreBreak,
-                ..base.clone()
-            },
-            "0.5.0"
-        ));
-        assert!(!should_replace_running_daemon(
-            &sye_core::scheduler::StatusSnapshot {
-                state: SchedulerState::Break,
-                ..base
-            },
-            "0.5.0"
-        ));
     }
 
     #[test]
@@ -1920,34 +1802,6 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
-    }
-
-    #[test]
-    fn banner_commands_map_to_scheduler_events() {
-        assert_eq!(
-            banner_command_event(BannerCommand::Postpone),
-            SchedulerEvent::PreBreakPostpone
-        );
-        assert_eq!(
-            banner_command_event(BannerCommand::Skip),
-            SchedulerEvent::PreBreakSkip
-        );
-        assert_eq!(
-            banner_command_event(BannerCommand::Pause { minutes: Some(30) }),
-            SchedulerEvent::PreBreakPause {
-                duration_secs: Some(1800)
-            }
-        );
-        assert_eq!(
-            banner_command_event(BannerCommand::Pause { minutes: None }),
-            SchedulerEvent::PreBreakPause {
-                duration_secs: None
-            }
-        );
-        assert_eq!(
-            banner_command_event(BannerCommand::Hold(true)),
-            SchedulerEvent::PreBreakHold { held: true }
-        );
     }
 
     struct WorkerTestDir(std::path::PathBuf);

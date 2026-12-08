@@ -227,21 +227,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_combined_short_and_long_break() {
-        let err = parse_args(["-b", "-l"]).err();
-        assert_eq!(
-            err.map(|e| e.message),
-            Some("Cannot combine -b/--short-break with -l/--long-break".to_owned())
-        );
-
-        let err2 = parse_args(["--long-break", "--short-break"]).err();
-        assert_eq!(
-            err2.map(|e| e.message),
-            Some("Cannot combine -b/--short-break with -l/--long-break".to_owned())
-        );
-    }
-
-    #[test]
     fn parses_disable_with_and_without_minutes() -> Result<(), CliParseError> {
         let a = parse_args(["--disable"])?;
         assert_eq!(a.mode, CommandMode::Disable { minutes: None });

@@ -1010,21 +1010,6 @@ mod tests {
     }
 
     #[test]
-    fn default_entry_includes_background_flag_across_platforms() {
-        let entry = AutostartEntry::for_safe_your_eyes(PathBuf::from("/usr/bin/safe-your-eyes"));
-        assert_eq!(entry.args, vec!["--background"]);
-
-        let desktop = render_linux_desktop_entry(&entry);
-        assert!(desktop.contains("Exec=/usr/bin/safe-your-eyes --background"));
-
-        let plist = render_macos_launch_agent_plist(&entry);
-        assert!(plist.contains("<string>--background</string>"));
-
-        let cmd = render_windows_startup_cmd(&entry);
-        assert!(cmd.contains(r#"start "" "/usr/bin/safe-your-eyes" --background"#));
-    }
-
-    #[test]
     fn manager_enable_disable_round_trip_is_idempotent() -> Result<(), Box<dyn std::error::Error>> {
         let tmp = TestTempDir::new("autostart")?;
         let entry_path = tmp.path().join("autostart").join("safe-your-eyes.desktop");

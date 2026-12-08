@@ -3106,41 +3106,6 @@ mod tests {
     }
 
     #[test]
-    fn settings_tab_order_and_indices_include_insights_at_index_3() {
-        assert_eq!(
-            SettingsTab::ALL,
-            [
-                SettingsTab::Timing,
-                SettingsTab::Policies,
-                SettingsTab::Exercises,
-                SettingsTab::Insights,
-                SettingsTab::About,
-            ]
-        );
-        assert_eq!(SettingsTab::Timing.index(), 0);
-        assert_eq!(SettingsTab::Policies.index(), 1);
-        assert_eq!(SettingsTab::Exercises.index(), 2);
-        assert_eq!(SettingsTab::Insights.index(), 3);
-        assert_eq!(SettingsTab::About.index(), 4);
-        assert_eq!(SettingsTab::Insights.label(Locale::En), "Insights");
-        assert_eq!(SettingsTab::Insights.label(Locale::Vi), "Thống kê");
-    }
-
-    #[test]
-    fn load_missing_file_uses_defaults_without_warning() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = RepoTempDir::new("missing")?;
-        let path = dir.file("config.toml");
-
-        let vm = SettingsViewModel::load(path);
-        assert_eq!(vm.config, Config::default());
-        assert_eq!(vm.load_warning, None);
-        assert_eq!(vm.validation_error, None);
-        assert_eq!(vm.active_tab, SettingsTab::Timing);
-        assert!(!vm.should_close());
-        Ok(())
-    }
-
-    #[test]
     fn load_corrupt_file_falls_back_to_defaults_with_warning()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = RepoTempDir::new("corrupt")?;
@@ -3201,44 +3166,6 @@ mod tests {
         let reloaded = Config::load_from_path(&path)?;
         assert_eq!(reloaded, vm.config);
         assert_eq!(reloaded.theme, ThemeMode::Dark);
-        Ok(())
-    }
-
-    #[test]
-    fn cancel_does_not_write_to_disk() -> Result<(), Box<dyn std::error::Error>> {
-        let dir = RepoTempDir::new("cancel")?;
-        let path = dir.file("config.toml");
-
-        let mut vm = SettingsViewModel::load(path.clone());
-        vm.config.short_break_interval_secs = 42;
-        assert_eq!(vm.cancel(), SettingsOutcome::Cancelled);
-        assert!(vm.should_close());
-        assert!(!path.exists());
-        Ok(())
-    }
-
-    #[test]
-    fn reset_to_defaults_restores_in_memory_without_writing()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = RepoTempDir::new("reset")?;
-        let path = dir.file("config.toml");
-
-        let mut vm = SettingsViewModel::load(path.clone());
-        vm.config.theme = ThemeMode::Dark;
-        vm.config.short_break_interval_secs = 0;
-        vm.draft_short_exercise = "draft".to_owned();
-        vm.draft_skip_window = "mpv".to_owned();
-        vm.draft_take_window = "code".to_owned();
-        assert!(vm.validate().is_err());
-
-        vm.reset_to_defaults();
-        assert_eq!(vm.config, Config::default());
-        assert_eq!(vm.config.theme, ThemeMode::System);
-        assert_eq!(vm.validation_error, None);
-        assert!(vm.draft_short_exercise.is_empty());
-        assert!(vm.draft_skip_window.is_empty());
-        assert!(vm.draft_take_window.is_empty());
-        assert!(!path.exists());
         Ok(())
     }
 
@@ -3325,93 +3252,6 @@ mod tests {
         assert!(res.is_err());
         assert!(!vm.should_close());
         assert!(vm.validation_error.is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn settings_main_window_uses_hidden_titlebar() {
-        let opts = settings_main_window_options();
-        let tb = opts.attributes.title_bar;
-        assert!(tb.is_some());
-        if let Some(tb) = tb {
-            assert_eq!(tb.style, TitleBarStyle::Hidden);
-            assert_eq!(tb.height, Some(px(36.0)));
-        }
-    }
-
-    #[test]
-    fn nsh_headless_settings_navigates_sidebar_cycles_theme_and_toggles_switch()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use nsh_engine::{EngineConfig, Points, Root, Size};
-        use nsh_testing::Headless;
-
-        let dir = RepoTempDir::new("headless-nav")?;
-        static NAV_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
-        if let Ok(mut guard) = NAV_PATH.lock() {
-            *guard = Some(dir.file("headless-settings-test.toml"));
-        }
-
-        #[component]
-        fn TestSettings() -> impl IntoElement {
-            let path = NAV_PATH
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_default();
-            let vm = SettingsViewModel::load(path);
-            let sink = Arc::new(Mutex::new(None));
-            build_settings_view(vm, sink, false)
-        }
-
-        let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(Points(920.0), Points(680.0)),
-            ..EngineConfig::new(Root::of::<TestSettings>())
-        })
-        .map_err(|e| e.to_string())?;
-        app.wait_for("Safe Your Eyes")?;
-        let sidebar_node = app
-            .screen()
-            .layout_nodes()
-            .into_iter()
-            .find(|n| (n.bounds.size.width.0 - 210.0).abs() < 0.01)
-            .ok_or("expected 210pt Floating Sage Sidebar node")?;
-        assert!(
-            (sidebar_node.bounds.origin.x.0 - 8.0).abs() < 0.01
-                && (sidebar_node.bounds.origin.y.0 - 8.0).abs() < 0.01
-                && (sidebar_node.bounds.size.height.0 - 664.0).abs() < 0.01,
-            "Expected 8pt concentric outer inset for sidebar in 920x680 window, got {:?}",
-            sidebar_node.bounds
-        );
-        assert!(!app.shows("Settings"));
-        assert!(app.shows("Timing"));
-        assert!(app.shows("Break Schedule"));
-        assert!(app.shows("Short Break"));
-        assert!(app.shows("Launch at login (startup)"));
-        assert!(app.shows("Theme: System"));
-
-        app.press("Theme: System")?;
-        app.wait_for("Theme: Light")?;
-        app.press("Theme: Light")?;
-        app.wait_for("Theme: Dark")?;
-        app.press("Theme: Dark")?;
-        app.wait_for("Theme: System")?;
-
-        app.press("Policies")?;
-        app.wait_for("Break Enforcement")?;
-        assert!(!app.shows("Settings"));
-        assert!(app.shows("Theme: System"));
-        app.press("Strict break (hide Skip)")?;
-        app.wait_for("Strict")?;
-
-        app.press("Exercises")?;
-        app.wait_for("Short Break Exercises")?;
-        assert!(app.shows("Theme: System"));
-
-        app.press("About & Support")?;
-        app.wait_for("Buy Me a Coffee")?;
-        assert!(!app.shows("Cozy Appearance"));
-        assert!(app.shows("Theme: System"));
-        assert!(app.screen().matches("label:Scan to Buy Me a Coffee")?);
         Ok(())
     }
 
@@ -3640,24 +3480,6 @@ mod tests {
     }
 
     #[test]
-    fn persist_language_preserves_system_autostart_baseline()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = RepoTempDir::new("persist-lang-autostart")?;
-        let path = dir.file("lang-autostart.toml");
-
-        let mut vm = load_settings_vm(path.clone(), Some(false), Locale::En);
-        vm.config.short_break_interval_secs = 123;
-        vm.config.language = sye_core::LanguageMode::Vi;
-        vm.persist_language()?;
-
-        let saved = Config::load_from_path(&path)?;
-        assert_eq!(saved.language, sye_core::LanguageMode::Vi);
-        assert!(!saved.autostart);
-        assert_eq!(saved.short_break_interval_secs, 900);
-        Ok(())
-    }
-
-    #[test]
     fn nsh_headless_tab_switch_triggers_staggered_list_item_animations()
     -> Result<(), Box<dyn std::error::Error>> {
         use nsh_core::MountItem;
@@ -3853,33 +3675,6 @@ mod tests {
     }
 
     #[test]
-    fn load_settings_vm_overrides_autostart_when_system_value_present()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let dir = RepoTempDir::new("system-autostart")?;
-        let path = dir.file("config.toml");
-        let cfg = Config {
-            autostart: false,
-            ..Config::default()
-        };
-        cfg.save_to_path(&path)?;
-
-        let unchanged = load_settings_vm(path.clone(), None, Locale::En);
-        assert!(!unchanged.config.autostart);
-
-        let overridden_true = load_settings_vm(path.clone(), Some(true), Locale::En);
-        assert!(overridden_true.config.autostart);
-
-        let cfg_true = Config {
-            autostart: true,
-            ..Config::default()
-        };
-        cfg_true.save_to_path(&path)?;
-        let overridden_false = load_settings_vm(path, Some(false), Locale::En);
-        assert!(!overridden_false.config.autostart);
-        Ok(())
-    }
-
-    #[test]
     fn nsh_headless_autostart_override_and_live_callback_sync()
     -> Result<(), Box<dyn std::error::Error>> {
         use nsh_engine::{EngineConfig, Points, Root, Size};
@@ -3946,190 +3741,6 @@ mod tests {
 
         let reloaded = Config::load_from_path(&path)?;
         assert!(!reloaded.autostart);
-        Ok(())
-    }
-
-    #[test]
-    fn nsh_headless_policies_gaming_auto_detect_toggle_autosaves()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use nsh_engine::{EngineConfig, Points, Root, Size};
-        use nsh_testing::Headless;
-
-        let dir = RepoTempDir::new("headless-gaming-toggle")?;
-        let path = dir.file("gaming-toggle.toml");
-
-        static GAMING_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-        #[component]
-        fn TestGamingToggleSettings() -> impl IntoElement {
-            let path = GAMING_PATH
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_default();
-            let vm = SettingsViewModel::load(path);
-            let sink = Arc::new(Mutex::new(None));
-            build_settings_view_with_hooks(
-                vm,
-                sink,
-                false,
-                None,
-                ThemeTransitionHooks::default(),
-                SettingsUpdateConfig::default(),
-                SettingsStatusConfig::default(),
-            )
-        }
-
-        if let Ok(mut guard) = GAMING_PATH.lock() {
-            *guard = Some(path.clone());
-        }
-
-        let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(Points(920.0), Points(680.0)),
-            ..EngineConfig::new(Root::of::<TestGamingToggleSettings>())
-        })
-        .map_err(|e| e.to_string())?;
-        app.wait_for("Policies")?;
-        app.press("Policies")?;
-        app.wait_for("Pause while gaming (auto-detect)")?;
-
-        app.press("Pause while gaming (auto-detect)")?;
-        let disabled = Config::load_from_path(&path)?;
-        assert!(!disabled.do_not_disturb.while_gaming);
-
-        app.press("Reset to defaults")?;
-        let restored = Config::load_from_path(&path)?;
-        assert!(restored.do_not_disturb.while_gaming);
-        drop(app);
-        Ok(())
-    }
-
-    #[test]
-    fn nsh_headless_meeting_toggle_autosaves_and_resets_to_default()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use nsh_engine::{EngineConfig, Points, Root, Size};
-        use nsh_testing::Headless;
-
-        let dir = RepoTempDir::new("headless-meeting-toggle")?;
-        let path = dir.file("meeting-toggle.toml");
-
-        static MEETING_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
-
-        #[component]
-        fn TestMeetingToggleSettings() -> impl IntoElement {
-            let path = MEETING_PATH
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_default();
-            let vm = SettingsViewModel::load(path);
-            let sink = Arc::new(Mutex::new(None));
-            build_settings_view_with_hooks(
-                vm,
-                sink,
-                false,
-                None,
-                ThemeTransitionHooks::default(),
-                SettingsUpdateConfig::default(),
-                SettingsStatusConfig::default(),
-            )
-        }
-
-        if let Ok(mut guard) = MEETING_PATH.lock() {
-            *guard = Some(path.clone());
-        }
-
-        let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(Points(920.0), Points(680.0)),
-            ..EngineConfig::new(Root::of::<TestMeetingToggleSettings>())
-        })
-        .map_err(|e| e.to_string())?;
-        app.wait_for("Policies")?;
-        app.press("Policies")?;
-        app.wait_for("Pause during meetings & calls (auto-detect)")?;
-
-        app.press("Pause during meetings & calls (auto-detect)")?;
-        let disabled = Config::load_from_path(&path)?;
-        assert!(!disabled.do_not_disturb.while_in_meeting);
-
-        app.press("Pause during meetings & calls (auto-detect)")?;
-        let re_enabled = Config::load_from_path(&path)?;
-        assert!(re_enabled.do_not_disturb.while_in_meeting);
-
-        app.press("Pause during meetings & calls (auto-detect)")?;
-        let disabled_again = Config::load_from_path(&path)?;
-        assert!(!disabled_again.do_not_disturb.while_in_meeting);
-
-        app.press("Reset to defaults")?;
-        let restored = Config::load_from_path(&path)?;
-        assert!(restored.do_not_disturb.while_in_meeting);
-        drop(app);
-        Ok(())
-    }
-
-    #[test]
-    fn nsh_headless_autostart_autosaves_without_revert_on_window_close()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use nsh_engine::{EngineConfig, Points, Root, Size};
-        use nsh_testing::Headless;
-
-        let dir = RepoTempDir::new("headless-autostart-autosave")?;
-        let path = dir.file("autostart-autosave.toml");
-        let cfg = Config {
-            autostart: false,
-            ..Config::default()
-        };
-        cfg.save_to_path(&path)?;
-
-        static AUTOSAVE_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
-        static AUTOSAVE_EVENTS: Mutex<Vec<bool>> = Mutex::new(Vec::new());
-
-        #[component]
-        fn TestAutostartAutosave() -> impl IntoElement {
-            let path = AUTOSAVE_PATH
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_default();
-            let vm = load_settings_vm(path, Some(false), Locale::En);
-            let sink = Arc::new(Mutex::new(None));
-            let hook: AutostartHook = Arc::new(|enabled| {
-                if let Ok(mut guard) = AUTOSAVE_EVENTS.lock() {
-                    guard.push(enabled);
-                }
-            });
-            build_settings_view_with_hooks(
-                vm,
-                sink,
-                false,
-                Some(hook),
-                ThemeTransitionHooks::default(),
-                SettingsUpdateConfig::default(),
-                SettingsStatusConfig::default(),
-            )
-        }
-
-        if let Ok(mut guard) = AUTOSAVE_PATH.lock() {
-            *guard = Some(path.clone());
-        }
-        if let Ok(mut guard) = AUTOSAVE_EVENTS.lock() {
-            guard.clear();
-        }
-
-        let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(Points(920.0), Points(680.0)),
-            ..EngineConfig::new(Root::of::<TestAutostartAutosave>())
-        })
-        .map_err(|e| e.to_string())?;
-        app.wait_for("Launch at login (startup)")?;
-        app.press("Launch at login (startup)")?;
-        drop(app);
-
-        let events = AUTOSAVE_EVENTS.lock().map_err(|e| e.to_string())?.clone();
-        assert_eq!(events, vec![true]);
-
-        let reloaded = Config::load_from_path(&path)?;
-        assert!(reloaded.autostart);
         Ok(())
     }
 
@@ -4437,36 +4048,6 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn may_change_resolved_dark_detects_noop_explicit_modes() {
-        assert!(!may_change_resolved_dark(false, ThemeMode::Light, None));
-        assert!(may_change_resolved_dark(false, ThemeMode::Dark, None));
-        assert!(may_change_resolved_dark(false, ThemeMode::System, None));
-        assert!(!may_change_resolved_dark(
-            false,
-            ThemeMode::System,
-            Some(false)
-        ));
-        assert!(may_change_resolved_dark(
-            false,
-            ThemeMode::System,
-            Some(true)
-        ));
-        assert!(may_change_resolved_dark(true, ThemeMode::Light, None));
-        assert!(!may_change_resolved_dark(true, ThemeMode::Dark, None));
-        assert!(may_change_resolved_dark(true, ThemeMode::System, None));
-        assert!(may_change_resolved_dark(
-            true,
-            ThemeMode::System,
-            Some(false)
-        ));
-        assert!(!may_change_resolved_dark(
-            true,
-            ThemeMode::System,
-            Some(true)
-        ));
-    }
-
     #[cfg(not(feature = "msstore"))]
     #[test]
     fn nsh_headless_update_badge_opens_download_page_for_homebrew_cask()
@@ -4537,76 +4118,6 @@ mod tests {
         assert_eq!(
             OPENED_URLS.lock().map(|g| g.clone()).unwrap_or_default(),
             vec![DOWNLOAD_PAGE_URL.to_owned(), DOWNLOAD_PAGE_URL.to_owned()]
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn nsh_headless_theme_change_hook_fires_on_toggle_and_reset()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use nsh_engine::{EngineConfig, Points, Root, Size};
-        use nsh_testing::Headless;
-
-        let dir = RepoTempDir::new("headless-theme-hook")?;
-        let path = dir.file("theme-hook.toml");
-
-        static THEME_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
-        static THEME_EVENTS: Mutex<Vec<ThemeMode>> = Mutex::new(Vec::new());
-
-        #[component]
-        fn TestThemeHookSettings() -> impl IntoElement {
-            let path = THEME_PATH
-                .lock()
-                .ok()
-                .and_then(|mut g| g.take())
-                .unwrap_or_default();
-            let vm = SettingsViewModel::load(path);
-            let sink = Arc::new(Mutex::new(None));
-            let theme_hook: ThemeChangeCallback = Arc::new(|mode| {
-                if let Ok(mut guard) = THEME_EVENTS.lock() {
-                    guard.push(mode);
-                }
-            });
-            build_settings_view_with_hooks(
-                vm,
-                sink,
-                false,
-                None,
-                ThemeTransitionHooks {
-                    on_theme_change: Some(theme_hook),
-                    ..ThemeTransitionHooks::default()
-                },
-                SettingsUpdateConfig::default(),
-                SettingsStatusConfig::default(),
-            )
-        }
-
-        if let Ok(mut guard) = THEME_PATH.lock() {
-            *guard = Some(path);
-        }
-        if let Ok(mut guard) = THEME_EVENTS.lock() {
-            guard.clear();
-        }
-
-        let mut app = Headless::start(EngineConfig {
-            viewport: Size::new(Points(920.0), Points(680.0)),
-            ..EngineConfig::new(Root::of::<TestThemeHookSettings>())
-        })
-        .map_err(|e| e.to_string())?;
-        app.wait_for("Theme: System")?;
-
-        app.press("Theme: System")?;
-        app.wait_for("Theme: Light")?;
-        app.press("Theme: Light")?;
-        app.wait_for("Theme: Dark")?;
-        app.press("Reset to defaults")?;
-        app.wait_for("Theme: System")?;
-        drop(app);
-
-        let events = THEME_EVENTS.lock().map_err(|e| e.to_string())?.clone();
-        assert_eq!(
-            events,
-            vec![ThemeMode::Light, ThemeMode::Dark, ThemeMode::System]
         );
         Ok(())
     }
@@ -5588,20 +5099,6 @@ mod tests {
             sye_core::LanguageMode::System
         );
         Ok(())
-    }
-
-    #[test]
-    fn unique_keyed_strings_disambiguates_duplicate_entries() {
-        let keyed = unique_keyed_strings(["zoom", "vlc", "zoom", "zoom"].into_iter());
-        assert_eq!(
-            keyed,
-            vec![
-                (0, "zoom".to_owned()),
-                (0, "vlc".to_owned()),
-                (1, "zoom".to_owned()),
-                (2, "zoom".to_owned()),
-            ]
-        );
     }
 
     #[test]

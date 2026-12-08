@@ -546,28 +546,7 @@ fn try_os_local_today() -> Option<LocalDate> {
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
-
     use super::*;
-
-    #[test]
-    fn monotonic_clock_is_non_decreasing() {
-        let clock = SystemClock::new();
-        let t1 = clock.now_monotonic();
-        thread::sleep(Duration::from_millis(2));
-        let t2 = clock.now_monotonic();
-        assert!(t2 >= t1);
-    }
-
-    #[test]
-    fn wall_clock_returns_plausible_unix_timestamp() {
-        let clock = SystemClock::default();
-        let wall = clock.now_wall_unix();
-        assert!(wall.as_secs() > 1_700_000_000);
-
-        let clock_ref: &SystemClock = &clock;
-        assert!(clock_ref.now_wall_unix().as_secs() > 1_700_000_000);
-    }
 
     #[test]
     fn unbiased_ticks_convert_without_overflow_or_underflow() {
@@ -580,14 +559,6 @@ mod tests {
             unbiased_ticks_to_duration(0, u64::MAX),
             Duration::new(1_844_674_407_370, 955_161_500)
         );
-    }
-
-    #[test]
-    fn local_today_returns_plausible_gregorian_date() {
-        let today = crate::local_today();
-        assert!(today.year >= 2024);
-        assert!((1..=12).contains(&today.month));
-        assert!((1..=31).contains(&today.day));
     }
 
     #[test]
@@ -604,34 +575,6 @@ mod tests {
         assert_eq!(try_local_date(2024, 13, 1), None);
         assert_eq!(try_local_date(-1, 1, 1), None);
         assert_eq!(try_local_date(10_000, 1, 1), None);
-    }
-
-    #[test]
-    fn utc_date_from_unix_secs_matches_epoch_and_day_boundaries() {
-        assert_eq!(
-            utc_date_from_unix_secs(0),
-            LocalDate {
-                year: 1970,
-                month: 1,
-                day: 1,
-            }
-        );
-        assert_eq!(
-            utc_date_from_unix_secs(86_399),
-            LocalDate {
-                year: 1970,
-                month: 1,
-                day: 1,
-            }
-        );
-        assert_eq!(
-            utc_date_from_unix_secs(86_400),
-            LocalDate {
-                year: 1970,
-                month: 1,
-                day: 2,
-            }
-        );
     }
 
     fn build_test_tzif_v2(

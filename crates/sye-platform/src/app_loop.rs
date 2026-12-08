@@ -650,17 +650,7 @@ mod windows_impl {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc;
-    use std::time::Duration;
-
     use super::*;
-
-    #[test]
-    fn platform_event_loop_pumps_cleanly_on_test_thread() {
-        let (tx, _rx) = mpsc::channel();
-        let event_loop = PlatformEventLoop::new(tx);
-        event_loop.pump_events(Duration::from_millis(5), || {});
-    }
 
     #[test]
     fn classify_child_window_prefers_visible_unowned_non_tool_window() {

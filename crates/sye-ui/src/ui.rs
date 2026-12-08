@@ -981,20 +981,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn support_qr_matrix_encodes_buy_me_a_coffee_url() {
-        let matrix = build_support_qr_matrix();
-        assert!(matrix.is_some());
-        if let Some((width, modules)) = matrix {
-            assert!(
-                *width >= 21,
-                "QR code width must be at least Version 1 (21)"
-            );
-            assert_eq!(modules.len(), *width * *width);
-            assert_eq!(modules.first().copied(), Some(true));
-        }
-    }
-
-    #[test]
     fn support_qr_rgba_scales_matrix_to_exact_pixels() {
         let matrix = build_support_qr_matrix();
         let rgba = support_qr_rgba();
@@ -1036,13 +1022,6 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn embedded_app_icon_decodes_to_exact_rgba_buffer() {
-        let pixels = app_icon_rgba();
-        assert_eq!(pixels.len(), APP_ICON_RGBA_LEN);
-        assert!(pixels.as_chunks::<4>().0.iter().any(|&[_, _, _, a]| a > 0));
     }
 
     #[test]

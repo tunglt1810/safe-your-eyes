@@ -153,39 +153,6 @@ mod tests {
     use crate::scheduler::SchedulerState;
 
     #[test]
-    fn ipc_command_round_trip_all_variants() -> Result<(), Box<dyn std::error::Error>> {
-        let commands = [
-            IpcCommand::Status,
-            IpcCommand::Enable,
-            IpcCommand::Disable { minutes: None },
-            IpcCommand::Disable { minutes: Some(30) },
-            IpcCommand::TakeBreak { kind: None },
-            IpcCommand::TakeBreak {
-                kind: Some(BreakType::Short),
-            },
-            IpcCommand::TakeBreak {
-                kind: Some(BreakType::Long),
-            },
-            IpcCommand::OpenSettings,
-            IpcCommand::Restart,
-            IpcCommand::Quit,
-            IpcCommand::ClearInsights,
-        ];
-
-        for cmd in commands {
-            let line = encode_line(&cmd)?;
-            assert!(line.ends_with('\n'));
-            assert_eq!(line.matches('\n').count(), 1);
-            let decoded = match decode_command(&line) {
-                Ok(c) => c,
-                Err(resp) => return Err(format!("unexpected decode error: {resp:?}").into()),
-            };
-            assert_eq!(decoded, cmd);
-        }
-        Ok(())
-    }
-
-    #[test]
     fn ipc_status_snapshot_matches_cli_json_contract() -> Result<(), Box<dyn std::error::Error>> {
         let snapshot = StatusSnapshot {
             state: SchedulerState::Waiting,

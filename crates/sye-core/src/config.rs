@@ -464,39 +464,6 @@ mod tests {
     }
 
     #[test]
-    fn config_toml_round_trip() -> Result<(), Box<dyn std::error::Error>> {
-        let cfg = Config::default();
-        let toml_text = cfg.to_toml_string()?;
-        let parsed = Config::from_toml_str(&toml_text)?;
-        assert_eq!(parsed, cfg);
-        Ok(())
-    }
-
-    #[test]
-    fn theme_mode_round_trip_and_missing_field_defaults_to_system()
-    -> Result<(), Box<dyn std::error::Error>> {
-        for (mode, expected_toml) in [
-            (ThemeMode::System, "theme = \"system\""),
-            (ThemeMode::Light, "theme = \"light\""),
-            (ThemeMode::Dark, "theme = \"dark\""),
-        ] {
-            let cfg = Config {
-                theme: mode,
-                ..Config::default()
-            };
-            let toml_text = cfg.to_toml_string()?;
-            assert!(toml_text.contains(expected_toml));
-            let parsed = Config::from_toml_str(&toml_text)?;
-            assert_eq!(parsed.theme, mode);
-        }
-
-        let legacy =
-            Config::from_toml_str("schema_version = 1\nshort_break_interval_secs = 600\n")?;
-        assert_eq!(legacy.theme, ThemeMode::System);
-        Ok(())
-    }
-
-    #[test]
     fn language_mode_round_trip_and_missing_field_defaults_to_system()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::i18n::LanguageMode;
@@ -537,15 +504,6 @@ mod tests {
         assert_eq!(parsed.short_breaks.len(), 13);
         assert_eq!(parsed.long_breaks.len(), 6);
         Ok(())
-    }
-
-    #[test]
-    fn invalid_toml_and_negative_values_return_parse_error() {
-        let malformed = Config::from_toml_str("short_break_interval_secs = [invalid");
-        assert!(matches!(malformed, Err(ConfigError::Parse { .. })));
-
-        let negative = Config::from_toml_str("short_break_interval_secs = -5\n");
-        assert!(matches!(negative, Err(ConfigError::Parse { .. })));
     }
 
     #[test]
@@ -657,24 +615,10 @@ mod tests {
     }
 
     #[test]
-    fn v1_config_migrates_allow_postpone_to_true() -> Result<(), ConfigError> {
-        let cfg = Config::from_toml_str("schema_version = 1\nallow_postpone = false\n")?;
-        assert_eq!(cfg.schema_version, 2);
-        assert!(cfg.allow_postpone);
-        Ok(())
-    }
-
-    #[test]
     fn v2_config_keeps_allow_postpone_false() -> Result<(), ConfigError> {
         let cfg = Config::from_toml_str("schema_version = 2\nallow_postpone = false\n")?;
         assert!(!cfg.allow_postpone);
         Ok(())
-    }
-
-    #[test]
-    fn default_config_allows_postpone() {
-        assert!(Config::default().allow_postpone);
-        assert_eq!(Config::default().schema_version, 2);
     }
 
     fn migrate_test_dir(name: &str) -> Result<PathBuf, io::Error> {

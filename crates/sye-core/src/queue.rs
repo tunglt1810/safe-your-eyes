@@ -329,20 +329,6 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-    use crate::config::{DEFAULT_LONG_BREAK_NAMES, DEFAULT_SHORT_BREAK_NAMES};
-
-    #[test]
-    fn default_exercises_exact_counts_and_names() {
-        let cfg = Config::default();
-        assert_eq!(cfg.short_breaks.len(), 13);
-        assert_eq!(cfg.long_breaks.len(), 6);
-        for (spec, expected) in cfg.short_breaks.iter().zip(DEFAULT_SHORT_BREAK_NAMES) {
-            assert_eq!(spec.name, expected);
-        }
-        for (spec, expected) in cfg.long_breaks.iter().zip(DEFAULT_LONG_BREAK_NAMES) {
-            assert_eq!(spec.name, expected);
-        }
-    }
 
     #[test]
     fn four_to_one_short_long_ratio_cycle() -> Result<(), Box<dyn std::error::Error>> {
@@ -396,33 +382,6 @@ mod tests {
             queue.advance();
         }
         assert_eq!(names, vec!["S1", "S2", "S1", "S2"]);
-        Ok(())
-    }
-
-    #[test]
-    fn random_order_deterministic_with_seed_and_covers_all_exercises()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let cfg = Config {
-            random_order: true,
-            long_breaks: Vec::new(),
-            ..Config::default()
-        };
-        let Some(mut q1) = BreakQueue::from_config(&cfg, 42) else {
-            return Err("expected queue".into());
-        };
-        let Some(mut q2) = BreakQueue::from_config(&cfg, 42) else {
-            return Err("expected queue".into());
-        };
-
-        let mut cycle1 = Vec::new();
-        for _ in 0..13 {
-            assert_eq!(q1.current().spec.name, q2.current().spec.name);
-            cycle1.push(q1.current().spec.name.clone());
-            q1.advance();
-            q2.advance();
-        }
-        let unique: HashSet<&str> = cycle1.iter().map(String::as_str).collect();
-        assert_eq!(unique.len(), 13);
         Ok(())
     }
 

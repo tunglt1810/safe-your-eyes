@@ -1025,6 +1025,101 @@ mod tests {
     }
 
     #[test]
+    fn cozy_switch_moves_thumb_translate_x_when_toggled() -> Result<(), String> {
+        use std::sync::Mutex;
+
+        use nsh_core::MountItem;
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn SwitchHost() -> impl IntoElement {
+            let checked = signal(false);
+            view().p_4().child(cozy_switch(
+                || "Smart Pause on idle",
+                move || checked.get(),
+                move |next| checked.set(next),
+            ))
+        }
+
+        let observed_x: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&observed_x);
+
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(400.0), Points(120.0)),
+            ..EngineConfig::new(Root::of::<SwitchHost>())
+        })
+        .map_err(|e| e.to_string())?;
+        app.observe(move |_step, batch| {
+            for item in &batch.items {
+                if let MountItem::ViewStyle { style, .. } = item {
+                    for op in style.transform.ops() {
+                        if op.kind == nsh_core::TransformKind::TranslateX
+                            && let Ok(mut guard) = sink.lock()
+                        {
+                            guard.push(op.value);
+                        }
+                    }
+                }
+            }
+        });
+
+        app.wait_for("Smart Pause on idle")?;
+        let nodes = app.screen().layout_nodes();
+        let thumb = nodes
+            .iter()
+            .find(|n| {
+                (n.bounds.size.width.0 - 18.0).abs() < 0.01
+                    && (n.bounds.size.height.0 - 18.0).abs() < 0.01
+            })
+            .ok_or_else(|| format!("expected 18x18 switch thumb node, got {nodes:#?}"))?;
+        let track = nodes
+            .iter()
+            .find(|n| n.id == thumb.parent)
+            .ok_or_else(|| format!("expected parent track node for thumb, got {nodes:#?}"))?;
+        assert!(
+            (track.bounds.size.width.0 - 42.0).abs() < 0.01
+                && (track.bounds.size.height.0 - 24.0).abs() < 0.01,
+            "Expected 42x24 switch track parent, got {:?}",
+            track.bounds
+        );
+        let left_inset = thumb.bounds.origin.x.0 - track.bounds.origin.x.0;
+        let top_inset = thumb.bounds.origin.y.0 - track.bounds.origin.y.0;
+        let bottom_inset = (track.bounds.origin.y.0 + track.bounds.size.height.0)
+            - (thumb.bounds.origin.y.0 + thumb.bounds.size.height.0);
+        assert!(
+            (left_inset - 3.0).abs() < 0.01
+                && (top_inset - 3.0).abs() < 0.01
+                && (bottom_inset - 3.0).abs() < 0.01,
+            "Expected symmetric 3pt thumb inset inside 42x24 track, got left={left_inset}, top={top_inset}, bottom={bottom_inset}"
+        );
+
+        app.press("Smart Pause on idle")?;
+        app.settle();
+        let on_values = observed_x.lock().map_err(|e| e.to_string())?.clone();
+        let on_dx = on_values
+            .last()
+            .copied()
+            .ok_or_else(|| "expected TranslateX on toggle ON".to_owned())?;
+        let right_inset_on = (track.bounds.origin.x.0 + track.bounds.size.width.0)
+            - (thumb.bounds.origin.x.0 + on_dx + thumb.bounds.size.width.0);
+        assert!(
+            (on_dx - 18.0).abs() < 0.01 && (right_inset_on - 3.0).abs() < 0.01,
+            "Expected switch thumb TranslateX=18.0 and right_inset=3.0 when ON, got dx={on_dx}, right_inset={right_inset_on}"
+        );
+
+        app.press("Smart Pause on idle")?;
+        app.settle();
+        let off_values = observed_x.lock().map_err(|e| e.to_string())?.clone();
+        assert_eq!(
+            off_values.last().copied(),
+            Some(0.0),
+            "Expected switch thumb TranslateX to return to 0.0 when toggled OFF, got {off_values:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
     fn theme_toggle_button_cycles_mode_and_reports_fresh_origin() -> Result<(), String> {
         use std::sync::Mutex;
 

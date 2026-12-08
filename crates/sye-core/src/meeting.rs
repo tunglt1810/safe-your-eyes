@@ -383,6 +383,108 @@ mod tests {
     use super::*;
 
     #[test]
+    fn excluded_virtual_devices_cover_virtual_audio_and_camera_drivers() {
+        for device in [
+            "BlackHole 2ch",
+            "Loopback Audio",
+            "Soundflower (64ch)",
+            "VB-Cable Virtual Audio",
+            "CABLE Output (VB-Audio Virtual Cable)",
+            "CABLE Input (VB-Audio Virtual Cable)",
+            "Virtual Audio Cable",
+            "OBS Virtual Camera",
+            "obs-camera",
+            "Krisp Microphone",
+            "NDI Video",
+            "mmhmm Camera",
+            "Snap Camera",
+            "ZoomAudioDevice",
+            "Microsoft Teams Audio",
+            "Background Music",
+            "Existential Audio",
+            "Screaming Bee Audio",
+        ] {
+            assert!(
+                is_excluded_virtual_device(device),
+                "expected excluded virtual device for {device}"
+            );
+        }
+
+        for real_device in [
+            "MacBook Pro Microphone",
+            "FaceTime HD Camera",
+            "Logitech C920",
+            "AirPods Pro",
+            "",
+            "   ",
+        ] {
+            assert!(
+                !is_excluded_virtual_device(real_device),
+                "did not expect excluded virtual device for {real_device}"
+            );
+        }
+    }
+
+    #[test]
+    fn known_communication_apps_match_verbatim_list() {
+        for app in [
+            "Zoom.exe",
+            "cphost",
+            "CptHost.exe",
+            "ms-teams.exe",
+            "ms-teams_modulehost.exe",
+            "Teams.exe",
+            "teams-for-linux",
+            "webex.exe",
+            "CiscoCollabHost.exe",
+            "Slack.exe",
+            "Discord.exe",
+            "DiscordPTB",
+            "DiscordCanary.exe",
+            "Zalo.exe",
+            "Telegram.exe",
+            "WhatsApp.exe",
+            "Skype.exe",
+            "FaceTime",
+            "Lark",
+            "Feishu.exe",
+            "Viber.exe",
+            "Signal",
+            "Element",
+            "GoToMeeting.exe",
+            "RingCentral.exe",
+            "BlueJeans",
+            "Chime.exe",
+            "Amazon Chime",
+            "LINE.exe",
+            "KakaoTalk.exe",
+            "WeChat.exe",
+            "Messenger",
+        ] {
+            assert!(
+                is_known_communication_app(Some(app)),
+                "expected known communication app for {app}"
+            );
+        }
+
+        for non_comm in [
+            "commandline",
+            "elemental",
+            "signaling",
+            "chrome",
+            "code",
+            "",
+            "   ",
+        ] {
+            assert!(
+                !is_known_communication_app(Some(non_comm)),
+                "did not expect known communication app for {non_comm}"
+            );
+        }
+        assert!(!is_known_communication_app(None));
+    }
+
+    #[test]
     fn meeting_window_title_detects_live_sessions_and_rejects_static_pages() {
         for (process, title) in [
             (Some("chrome"), "Meet - abc-defg-hij - Chrome"),

@@ -436,17 +436,17 @@ fn should_accept_windows_render_comm_session(
         || sye_core::is_known_communication_app(process_name)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn is_macos_excluded_audio_device(name: Option<&str>, is_virtual_transport: bool) -> bool {
     is_virtual_transport || name.is_some_and(sye_core::is_excluded_virtual_device)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn is_macos_excluded_camera_device(name: Option<&str>) -> bool {
     name.is_some_and(sye_core::is_excluded_virtual_device)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 const fn should_fallback_macos_input_devices(process_list_supported: bool) -> bool {
     !process_list_supported
 }
@@ -1954,5 +1954,28 @@ Sink Input #99
             Some("spk-1"),
             Some("chrome.exe")
         ));
+    }
+
+    #[test]
+    fn macos_virtual_device_and_fallback_filters_work_cross_platform() {
+        assert!(is_macos_excluded_audio_device(Some("BlackHole 2ch"), false));
+        assert!(is_macos_excluded_audio_device(
+            Some("ZoomAudioDevice"),
+            false
+        ));
+        assert!(is_macos_excluded_audio_device(Some("Custom Device"), true));
+        assert!(!is_macos_excluded_audio_device(
+            Some("MacBook Pro Microphone"),
+            false
+        ));
+        assert!(!is_macos_excluded_audio_device(None, false));
+
+        assert!(is_macos_excluded_camera_device(Some("OBS Virtual Camera")));
+        assert!(is_macos_excluded_camera_device(Some("Snap Camera")));
+        assert!(!is_macos_excluded_camera_device(Some("FaceTime HD Camera")));
+        assert!(!is_macos_excluded_camera_device(None));
+
+        assert!(!should_fallback_macos_input_devices(true));
+        assert!(should_fallback_macos_input_devices(false));
     }
 }

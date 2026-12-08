@@ -438,6 +438,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_config_is_valid_and_has_expected_defaults() {
+        let cfg = Config::default();
+        assert_eq!(cfg.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(cfg.theme, ThemeMode::System);
+        assert_eq!(cfg.short_break_interval_secs, 900);
+        assert_eq!(cfg.short_break_duration_secs, 15);
+        assert_eq!(cfg.long_break_interval_secs, 4500);
+        assert_eq!(cfg.long_break_duration_secs, 60);
+        assert_eq!(cfg.pre_break_warning_secs, 10);
+        assert!(!cfg.strict_break);
+        assert!(cfg.allow_postpone);
+        assert_eq!(cfg.postpone_duration_secs, 300);
+        assert!(cfg.random_order);
+        assert_eq!(cfg.shortcut_disable_secs, 2);
+        assert_eq!(cfg.fade_in_ms, 1500);
+        assert!(!cfg.persist_state);
+        assert!(cfg.autostart);
+        assert!(cfg.do_not_disturb.while_gaming);
+        assert!(cfg.do_not_disturb.while_in_meeting);
+        assert_eq!(cfg.short_breaks.len(), 13);
+        assert_eq!(cfg.long_breaks.len(), 6);
+        assert_eq!(cfg.validate(), Ok(()));
+        assert_eq!(Config::reset_to_default(), cfg);
+    }
+
+    #[test]
     fn language_mode_round_trip_and_missing_field_defaults_to_system()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::i18n::LanguageMode;

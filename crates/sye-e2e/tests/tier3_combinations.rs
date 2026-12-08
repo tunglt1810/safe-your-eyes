@@ -259,3 +259,62 @@ fn test_t3_05_persist_state_true_vs_false_across_restart() {
     assert_eq!(env.run_cli(&["--quit"], Some(&sock_b), None).exit_code(), 0);
     assert_eq!(d4.wait(Duration::from_secs(5)).code(), Some(0));
 }
+
+#[test]
+fn test_t3_08_disabled_daemon_manual_break_and_reenable_recovery() {
+    let env = SyeTestEnv::new("test_t3_08_disabled_daemon_manual_break_and_reenable_recovery");
+    let cfg = env.write_profile_config(FAST_MANUAL_TOML);
+    let daemon = env.start_daemon(DaemonOptions::headless(&cfg));
+
+    assert_eq!(
+        env.run_cli(&["--disable"], Some(&env.default_socket), None)
+            .exit_code(),
+        0
+    );
+    let st = env.status_json(None);
+    assert_eq!(env.assert_status_schema(&st, Some(false)), "stopped");
+
+    let _ = env.run_cli(&["-t"], Some(&env.default_socket), None);
+    assert!(
+        daemon.poll().is_none(),
+        "Daemon exited after -t while Stopped"
+    );
+    assert!(!daemon.read_stderr().contains("panicked at"));
+    env.assert_status_schema(&env.status_json(None), None);
+
+    assert_eq!(
+        env.run_cli(&["--enable"], Some(&env.default_socket), None)
+            .exit_code(),
+        0
+    );
+    let st_en = env.wait_for_state(
+        &["waiting"],
+        None,
+        Duration::from_secs(5),
+        Duration::from_millis(80),
+    );
+    assert_eq!(env.assert_status_schema(&st_en, Some(true)), "waiting");
+
+    assert_eq!(
+        env.run_cli(&["-t"], Some(&env.default_socket), None)
+            .exit_code(),
+        0
+    );
+    env.wait_for_state(
+        &["break"],
+        None,
+        Duration::from_secs(3),
+        Duration::from_millis(80),
+    );
+    env.wait_for_state(
+        &["waiting"],
+        None,
+        Duration::from_secs(5),
+        Duration::from_millis(80),
+    );
+    assert_eq!(
+        env.run_cli(&["--quit"], Some(&env.default_socket), None)
+            .exit_code(),
+        0
+    );
+}

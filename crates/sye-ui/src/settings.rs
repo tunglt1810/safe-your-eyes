@@ -3106,6 +3106,70 @@ mod tests {
     }
 
     #[test]
+    fn load_corrupt_file_falls_back_to_defaults_with_warning()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = RepoTempDir::new("corrupt")?;
+        let path = dir.file("config.toml");
+        fs::write(&path, "not valid toml === [[[")?;
+
+        let vm = SettingsViewModel::load(path);
+        assert_eq!(vm.config, Config::default());
+        assert!(vm.load_warning.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn save_round_trips_all_edited_fields() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = RepoTempDir::new("roundtrip")?;
+        let path = dir.file("nested").join("config.toml");
+
+        let mut vm = SettingsViewModel::load(path.clone());
+        vm.config.theme = ThemeMode::Dark;
+        vm.config.short_break_interval_secs = 600;
+        vm.config.short_break_duration_secs = 20;
+        vm.config.long_break_interval_secs = 3600;
+        vm.config.long_break_duration_secs = 90;
+        vm.config.pre_break_warning_secs = 15;
+        vm.config.strict_break = false;
+        vm.config.allow_postpone = true;
+        vm.config.postpone_duration_secs = 180;
+        vm.config.random_order = false;
+        vm.config.shortcut_disable_secs = 3;
+        vm.config.fade_in_ms = 800;
+        vm.config.persist_state = true;
+        vm.config.autostart = false;
+        vm.config.smart_pause.enabled = false;
+        vm.config.smart_pause.idle_threshold_secs = 30;
+        vm.config.smart_pause.postpone_if_active = true;
+        vm.config.do_not_disturb.enabled = false;
+        vm.config.do_not_disturb.while_gaming = false;
+        vm.config.do_not_disturb.while_in_meeting = false;
+        vm.config.do_not_disturb.while_on_battery = true;
+        vm.add_skip_window("vlc")?;
+        vm.add_take_window("firefox")?;
+        vm.config.audible_alert.pre_break = true;
+        vm.config.audible_alert.post_break = false;
+        vm.config.audible_alert.volume = 65;
+        vm.config.limit_consecutive_skips.enabled = true;
+        vm.config.limit_consecutive_skips.max_skips = 3;
+
+        let new_idx = vm.config.short_breaks.len();
+        vm.add_exercise(BreakType::Short, "Look out the window")?;
+        vm.set_exercise_interval_override(BreakType::Short, new_idx, Some(720))?;
+        vm.set_exercise_duration_override(BreakType::Short, new_idx, Some(25))?;
+
+        let outcome = vm.save()?;
+        assert_eq!(outcome, SettingsOutcome::Saved);
+        assert!(vm.should_close());
+        assert_eq!(vm.resolved_outcome(), SettingsOutcome::Saved);
+
+        let reloaded = Config::load_from_path(&path)?;
+        assert_eq!(reloaded, vm.config);
+        assert_eq!(reloaded.theme, ThemeMode::Dark);
+        Ok(())
+    }
+
+    #[test]
     fn exercise_add_remove_and_last_remaining_guard() -> Result<(), Box<dyn std::error::Error>> {
         let dir = RepoTempDir::new("exercises")?;
         let mut vm = SettingsViewModel::load(dir.file("config.toml"));
@@ -3130,6 +3194,31 @@ mod tests {
         vm.remove_exercise(BreakType::Short, 0)?;
         assert!(vm.config.short_breaks.is_empty());
         assert_eq!(vm.config.long_breaks.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn window_lists_validate_and_remove() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = RepoTempDir::new("windows")?;
+        let mut vm = SettingsViewModel::load(dir.file("config.toml"));
+
+        assert!(vm.add_skip_window("   ").is_err());
+        assert!(vm.add_take_window("").is_err());
+        assert!(vm.remove_skip_window(0).is_err());
+        assert!(vm.remove_take_window(0).is_err());
+
+        vm.add_skip_window("  zoom  ")?;
+        vm.add_take_window("  terminal  ")?;
+        assert_eq!(vm.config.do_not_disturb.skip_break_windows, vec!["zoom"]);
+        assert_eq!(
+            vm.config.do_not_disturb.take_break_windows,
+            vec!["terminal"]
+        );
+
+        vm.remove_skip_window(0)?;
+        vm.remove_take_window(0)?;
+        assert!(vm.config.do_not_disturb.skip_break_windows.is_empty());
+        assert!(vm.config.do_not_disturb.take_break_windows.is_empty());
         Ok(())
     }
 
@@ -4536,6 +4625,172 @@ mod tests {
     }
 
     #[test]
+    fn format_countdown_pill_covers_all_scheduler_states() {
+        let base = StatusSnapshot {
+            state: SchedulerState::Waiting,
+            enabled: true,
+            next_break_type: Some(BreakType::Short),
+            next_break_name: Some("Blink".to_owned()),
+            seconds_until_next_break: 872,
+            consecutive_skips: 0,
+            daemon_version: None,
+            insights: None,
+        };
+        assert_eq!(
+            format_countdown_pill(&base, Locale::En),
+            Some(CountdownPillState {
+                tone: CountdownTone::Active,
+                label: "Short".to_owned(),
+                time: Some("14:32".to_owned()),
+                accessible_label: "Next short break in 15 minutes".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(&base, Locale::Vi),
+            Some(CountdownPillState {
+                tone: CountdownTone::Active,
+                label: "Nghỉ ngắn".to_owned(),
+                time: Some("14:32".to_owned()),
+                accessible_label: "Nghỉ ngắn tiếp theo sau 15 phút".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(
+                &StatusSnapshot {
+                    next_break_type: Some(BreakType::Long),
+                    seconds_until_next_break: 4500,
+                    ..base.clone()
+                },
+                Locale::En,
+            ),
+            Some(CountdownPillState {
+                tone: CountdownTone::Active,
+                label: "Long".to_owned(),
+                time: Some("75:00".to_owned()),
+                accessible_label: "Next long break in 75 minutes".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(
+                &StatusSnapshot {
+                    next_break_type: None,
+                    seconds_until_next_break: 65,
+                    ..base.clone()
+                },
+                Locale::En,
+            ),
+            Some(CountdownPillState {
+                tone: CountdownTone::Active,
+                label: "Next".to_owned(),
+                time: Some("01:05".to_owned()),
+                accessible_label: "Next break in 2 minutes".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(
+                &StatusSnapshot {
+                    state: SchedulerState::PreBreak,
+                    seconds_until_next_break: 8,
+                    ..base.clone()
+                },
+                Locale::En,
+            ),
+            Some(CountdownPillState {
+                tone: CountdownTone::Warning,
+                label: "Starting".to_owned(),
+                time: Some("00:08".to_owned()),
+                accessible_label: "Break starting soon".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(
+                &StatusSnapshot {
+                    state: SchedulerState::Break,
+                    ..base.clone()
+                },
+                Locale::En,
+            ),
+            Some(CountdownPillState {
+                tone: CountdownTone::Break,
+                label: "Break active".to_owned(),
+                time: None,
+                accessible_label: "Break active".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(
+                &StatusSnapshot {
+                    state: SchedulerState::Resting,
+                    ..base.clone()
+                },
+                Locale::En,
+            ),
+            Some(CountdownPillState {
+                tone: CountdownTone::Paused,
+                label: "Paused (idle)".to_owned(),
+                time: None,
+                accessible_label: "Break timer paused while idle".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(
+                &StatusSnapshot {
+                    state: SchedulerState::Stopped,
+                    enabled: false,
+                    ..base.clone()
+                },
+                Locale::En,
+            ),
+            Some(CountdownPillState {
+                tone: CountdownTone::Disabled,
+                label: "Disabled".to_owned(),
+                time: None,
+                accessible_label: "Break timer disabled".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(
+                &StatusSnapshot {
+                    enabled: false,
+                    ..base.clone()
+                },
+                Locale::En,
+            ),
+            Some(CountdownPillState {
+                tone: CountdownTone::Disabled,
+                label: "Disabled".to_owned(),
+                time: None,
+                accessible_label: "Break timer disabled".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(
+                &StatusSnapshot {
+                    state: SchedulerState::Start,
+                    ..base.clone()
+                },
+                Locale::En,
+            ),
+            Some(CountdownPillState {
+                tone: CountdownTone::Disabled,
+                label: "Initializing".to_owned(),
+                time: None,
+                accessible_label: "Break timer initializing".to_owned(),
+            })
+        );
+        assert_eq!(
+            format_countdown_pill(
+                &StatusSnapshot {
+                    state: SchedulerState::Quit,
+                    ..base
+                },
+                Locale::En,
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn nsh_headless_header_countdown_pill_renders_left_of_theme_and_updates_live()
     -> Result<(), Box<dyn std::error::Error>> {
         use nsh_engine::{EngineConfig, Points, Root, Size};
@@ -5000,6 +5255,85 @@ mod tests {
         app.wait_for("Look far")?;
         drop(app);
         Ok(())
+    }
+
+    #[test]
+    fn settings_window_skips_focus_and_activation_during_break() {
+        assert!(should_focus_settings_window(None, false));
+        assert_eq!(
+            settings_main_window_options_for_status(None, false)
+                .attributes
+                .activate,
+            None
+        );
+        assert!(!should_focus_settings_window(None, true));
+        assert_eq!(
+            settings_main_window_options_for_status(None, true)
+                .attributes
+                .activate,
+            Some(false)
+        );
+
+        let all_states = [
+            SchedulerState::Start,
+            SchedulerState::Waiting,
+            SchedulerState::PreBreak,
+            SchedulerState::Break,
+            SchedulerState::Stopped,
+            SchedulerState::Quit,
+            SchedulerState::Resting,
+        ];
+        for daemon_expected in [false, true] {
+            for state in all_states {
+                let snap = StatusSnapshot {
+                    state,
+                    enabled: state != SchedulerState::Stopped,
+                    next_break_type: None,
+                    next_break_name: None,
+                    seconds_until_next_break: 10,
+                    consecutive_skips: 0,
+                    daemon_version: None,
+                    insights: None,
+                };
+                let expect_focus = state != SchedulerState::Break;
+                assert_eq!(
+                    should_focus_settings_window(Some(&snap), daemon_expected),
+                    expect_focus
+                );
+                assert_eq!(
+                    settings_main_window_options_for_status(Some(&snap), daemon_expected)
+                        .attributes
+                        .activate,
+                    (!expect_focus).then_some(false)
+                );
+            }
+        }
+
+        for daemon_expected in [false, true] {
+            for seconds_until_next_break in [0_u64, 1, 2, 10] {
+                let snap = StatusSnapshot {
+                    state: SchedulerState::PreBreak,
+                    enabled: true,
+                    next_break_type: None,
+                    next_break_name: None,
+                    seconds_until_next_break,
+                    consecutive_skips: 0,
+                    daemon_version: None,
+                    insights: None,
+                };
+                let expect_focus = seconds_until_next_break > 1;
+                assert_eq!(
+                    should_focus_settings_window(Some(&snap), daemon_expected),
+                    expect_focus
+                );
+                assert_eq!(
+                    settings_main_window_options_for_status(Some(&snap), daemon_expected)
+                        .attributes
+                        .activate,
+                    (!expect_focus).then_some(false)
+                );
+            }
+        }
     }
 
     #[test]

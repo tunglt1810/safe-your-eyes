@@ -1,6 +1,79 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sye_e2e::{DaemonOptions, SyeTestEnv, parse_toml};
+
+fn matches_version_contract(trimmed: &str) -> bool {
+    let Some(rest) = trimmed.strip_prefix("safe-your-eyes") else {
+        return false;
+    };
+    let Some(first_ws) = rest.chars().next() else {
+        return false;
+    };
+    if !first_ws.is_whitespace() {
+        return false;
+    }
+    let ver = rest.trim_start();
+    let mut parts = ver.split('.');
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+    let Some(patch_rest) = parts.next() else {
+        return false;
+    };
+    let patch_digits: String = patch_rest
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    !major.is_empty()
+        && major.chars().all(|c| c.is_ascii_digit())
+        && !minor.is_empty()
+        && minor.chars().all(|c| c.is_ascii_digit())
+        && !patch_digits.is_empty()
+}
+
+#[test]
+fn test_t1_cli_01_version_flag() {
+    let env = SyeTestEnv::new("test_t1_cli_01_version_flag");
+    for flag in ["--version", "-V"] {
+        let res = env.run_cli(&[flag], None, None);
+        assert_eq!(
+            res.exit_code(),
+            0,
+            "{flag} failed: rc={:?}, stderr={:?}",
+            res.code,
+            res.stderr
+        );
+        assert!(
+            matches_version_contract(res.stdout.trim()),
+            "{flag} stdout did not match version contract: {:?}",
+            res.stdout
+        );
+        assert_eq!(
+            res.stderr.trim(),
+            "",
+            "{flag} emitted unexpected stderr: {:?}",
+            res.stderr
+        );
+    }
+}
+
+#[test]
+fn test_t1_cli_03_validate_default_config() {
+    let env = SyeTestEnv::new("test_t1_cli_03_validate_default_config");
+    let printed = env.run_cli(&["--print-default-config"], None, None);
+    assert_eq!(printed.exit_code(), 0);
+    let cfg_path = env.write_config("default.toml", &printed.stdout);
+    let res = env.run_cli(&["--validate-config"], None, Some(&cfg_path));
+    assert_eq!(
+        res.exit_code(),
+        0,
+        "Default config rejected: stderr={:?}",
+        res.stderr
+    );
+}
 
 #[test]
 fn test_t1_dmn_05_multi_instance_isolation_via_socket() {
@@ -194,5 +267,82 @@ fn test_t1_insights_persists_across_restart_and_reports_in_status() {
         st_restarted["insights"]["total_completed"].as_u64(),
         Some(1),
         "Expected persisted total_completed == 1 after restart, got {st_restarted}"
+    );
+}
+
+#[test]
+fn test_t1_man_01_manual_take_break_bypasses_prebreak() {
+    let env = SyeTestEnv::new("test_t1_man_01_manual_take_break_bypasses_prebreak");
+    let cfg = env.write_profile_config(
+        "short_break_interval_secs = 600\n\
+         short_break_duration_secs = 1\n\
+         long_break_interval_secs = 3000\n\
+         pre_break_warning_secs = 30\n",
+    );
+    let _daemon = env.start_daemon(DaemonOptions::headless(&cfg));
+    let t0 = Instant::now();
+    let res = env.run_cli(&["--take-break"], Some(&env.default_socket), None);
+    assert_eq!(
+        res.exit_code(),
+        0,
+        "--take-break failed: stderr={:?}",
+        res.stderr
+    );
+    env.wait_for_state(
+        &["break"],
+        None,
+        Duration::from_secs(2),
+        Duration::from_millis(80),
+    );
+    assert!(
+        t0.elapsed() < Duration::from_millis(2500),
+        "Manual break did not bypass pre-break wait"
+    );
+    env.wait_for_state(
+        &["waiting"],
+        None,
+        Duration::from_secs(5),
+        Duration::from_millis(80),
+    );
+}
+
+#[test]
+fn test_t1_man_03_manual_long_break() {
+    let env = SyeTestEnv::new("test_t1_man_03_manual_long_break");
+    let cfg = env.write_profile_config(
+        "short_break_interval_secs = 600\n\
+         short_break_duration_secs = 10\n\
+         long_break_interval_secs = 3000\n\
+         long_break_duration_secs = 1\n\
+         [[short_breaks]]\nname = \"ShortManual\"\n\
+         [[long_breaks]]\nname = \"LongManual\"\n",
+    );
+    let _daemon = env.start_daemon(DaemonOptions::headless(&cfg));
+    assert_eq!(
+        env.status_json(None)["next_break_type"].as_str(),
+        Some("short")
+    );
+    assert_eq!(
+        env.run_cli(&["-l"], Some(&env.default_socket), None)
+            .exit_code(),
+        0
+    );
+    env.wait_for_state(
+        &["break"],
+        None,
+        Duration::from_millis(2500),
+        Duration::from_millis(80),
+    );
+    let t_break = Instant::now();
+    env.wait_for_state(
+        &["waiting"],
+        None,
+        Duration::from_secs(5),
+        Duration::from_millis(80),
+    );
+    let elapsed = t_break.elapsed().as_secs_f64();
+    assert!(
+        elapsed < 5.0,
+        "Long break took {elapsed:.2}s (expected < 5.0s)"
     );
 }

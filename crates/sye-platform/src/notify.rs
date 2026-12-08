@@ -409,14 +409,14 @@ struct LinuxActive {
     user_closed: Arc<AtomicBool>,
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 const LINUX_ACTION_POSTPONE: &str = "postpone";
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 const LINUX_ACTION_SKIP: &str = "skip";
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 const LINUX_ACTION_PAUSE_30M: &str = "pause_30m";
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 #[must_use]
 pub(crate) fn linux_action_to_command(id: &str) -> Option<BannerCommand> {
     match id {
@@ -427,7 +427,7 @@ pub(crate) fn linux_action_to_command(id: &str) -> Option<BannerCommand> {
     }
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
 #[must_use]
 pub(crate) fn linux_notification_actions(
     locale: Locale,
@@ -731,16 +731,16 @@ pub(crate) struct BannerActions {
 pub(crate) const BANNER_SLIDE_IN_SECS: f64 = 0.32;
 #[cfg(any(target_os = "macos", windows))]
 pub(crate) const BANNER_SLIDE_OUT_SECS: f64 = 0.22;
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, test))]
 pub(crate) const BUTTON_ARM_DELAY_MS: u64 = 500;
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, test))]
 #[must_use]
 pub(crate) const fn buttons_armed(ms_since_show: u64) -> bool {
     ms_since_show >= 320 + BUTTON_ARM_DELAY_MS
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, test))]
 #[must_use]
 pub(crate) const fn hover_wants_hold(
     inside: bool,
@@ -754,7 +754,7 @@ pub(crate) const fn hover_wants_hold(
 /// The UI freezes the ring as soon as the pointer enters, before the scheduler answers.
 /// A held-to-unheld update means the scheduler ended the hold at the cap, and a falling
 /// countdown means it refused the hold, so the ring must drain again in both cases.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, test))]
 #[must_use]
 pub(crate) fn hover_freeze_ended(
     held: bool,
@@ -767,7 +767,7 @@ pub(crate) fn hover_freeze_ended(
 
 /// Windows sends `WM_MOUSEMOVE` when a window slides under a still cursor, so a
 /// move counts only once the cursor leaves the spot it had when the banner appeared.
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[must_use]
 pub(crate) fn pointer_moved_since_show(parked: Option<(i32, i32)>, now: (i32, i32)) -> bool {
     parked != Some(now)
@@ -775,7 +775,7 @@ pub(crate) fn pointer_moved_since_show(parked: Option<(i32, i32)>, now: (i32, i3
 
 /// A notice that turns into a countdown banner in place gets new buttons under a
 /// pointer that may already be clicking, so it must arm and track hover anew.
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, test))]
 #[must_use]
 pub(crate) const fn banner_starts_fresh(was_visible: bool, mode_changed: bool) -> bool {
     !was_visible || mode_changed
@@ -791,7 +791,7 @@ pub(crate) const fn concentric_corner_radius(outer_radius: f64, inset: f64) -> f
 /// Odd GDI geometric pen width centered on the outer pixel ring (`0..=span`) so the
 /// visible inner half covers exactly `visible_width` pixels while the outer half
 /// overdraws past the window/DWM corner clip (for `visible_width >= 2`, i.e. the progress ring).
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[must_use]
 pub(crate) const fn windows_outer_stroke_pen_width(visible_width: i32) -> i32 {
     if visible_width <= 1 {
@@ -875,13 +875,13 @@ pub(crate) fn border_progress_polyline(
     out
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 #[must_use]
 pub(crate) const fn macos_slide_from_top_offset(offset: f64, superlayer_flipped: bool) -> f64 {
     if superlayer_flipped { -offset } else { offset }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", windows, test))]
 #[must_use]
 pub(crate) fn select_banner_display<T>(
     was_visible: bool,
@@ -5124,6 +5124,146 @@ mod tests {
         assert!((polyline_length(&square_quarter) - 0.5 * (w + h)).abs() < 1e-6);
     }
 
+    #[test]
+    fn parked_pointer_under_a_new_banner_is_not_a_move() {
+        assert!(!super::pointer_moved_since_show(Some((960, 20)), (960, 20)));
+        assert!(super::pointer_moved_since_show(Some((960, 20)), (961, 20)));
+        assert!(super::pointer_moved_since_show(None, (960, 20)));
+    }
+
+    #[test]
+    fn hover_freeze_ends_when_the_scheduler_releases_or_refuses_the_hold() {
+        assert!(super::hover_freeze_ended(false, true, Some(5), 5));
+        assert!(super::hover_freeze_ended(false, false, Some(5), 4));
+        assert!(!super::hover_freeze_ended(false, false, Some(5), 5));
+        assert!(!super::hover_freeze_ended(true, true, Some(5), 4));
+    }
+
+    #[test]
+    fn closing_banner_never_holds_the_countdown() {
+        assert!(super::hover_wants_hold(true, false, true, false));
+        assert!(super::hover_wants_hold(false, true, true, false));
+        assert!(!super::hover_wants_hold(true, true, true, true));
+        assert!(!super::hover_wants_hold(true, true, false, false));
+    }
+
+    #[test]
+    fn banner_rearms_when_a_visible_notice_turns_into_a_countdown() {
+        assert!(super::banner_starts_fresh(false, false));
+        assert!(super::banner_starts_fresh(true, true));
+        assert!(!super::banner_starts_fresh(true, false));
+    }
+
+    #[test]
+    fn linux_action_maps_known_ids_and_ignores_others() {
+        assert_eq!(
+            linux_action_to_command("postpone"),
+            Some(BannerCommand::Postpone)
+        );
+        assert_eq!(linux_action_to_command("skip"), Some(BannerCommand::Skip));
+        assert_eq!(
+            linux_action_to_command("pause_30m"),
+            Some(BannerCommand::Pause { minutes: Some(30) })
+        );
+        assert_eq!(linux_action_to_command("default"), None);
+        assert_eq!(linux_action_to_command("unknown"), None);
+    }
+
+    #[test]
+    fn linux_actions_follow_controls_and_locale() {
+        let all = PreBreakControls {
+            postpone_secs: Some(300),
+            can_skip: true,
+            can_pause: true,
+        };
+        assert_eq!(
+            linux_notification_actions(Locale::Vi, all),
+            vec![
+                ("postpone", "Hoãn 5 phút".to_owned()),
+                ("skip", "Bỏ qua".to_owned()),
+                ("pause_30m", "Tạm dừng 30 phút".to_owned()),
+            ]
+        );
+        assert!(linux_notification_actions(Locale::En, PreBreakControls::default()).is_empty());
+
+        let only_pause = PreBreakControls {
+            postpone_secs: None,
+            can_skip: false,
+            can_pause: true,
+        };
+        assert_eq!(
+            linux_notification_actions(Locale::En, only_pause),
+            vec![("pause_30m", "Pause 30 minutes".to_owned())]
+        );
+    }
+
+    #[test]
+    fn buttons_arm_after_slide_in_plus_delay() {
+        assert!(!buttons_armed(819));
+        assert!(buttons_armed(820));
+    }
+
+    #[test]
+    fn take_commands_drains_queue_in_order() {
+        let notifier = OsNotifier::noop();
+        push_banner_command(BannerCommand::Hold(true));
+        push_banner_command(BannerCommand::Postpone);
+        assert_eq!(
+            notifier.take_commands(),
+            vec![BannerCommand::Hold(true), BannerCommand::Postpone]
+        );
+        assert!(notifier.take_commands().is_empty());
+    }
+
+    #[test]
+    fn macos_slide_from_top_offset_matches_layer_coordinate_orientation() {
+        assert!((macos_slide_from_top_offset(24.0, false) - 24.0).abs() < f64::EPSILON);
+        assert!((macos_slide_from_top_offset(24.0, true) + 24.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn windows_outer_stroke_pen_width_covers_inner_pixels_symmetrically() {
+        assert_eq!(windows_outer_stroke_pen_width(0), 1);
+        assert_eq!(windows_outer_stroke_pen_width(1), 1);
+        assert_eq!(windows_outer_stroke_pen_width(2), 3);
+        assert_eq!(windows_outer_stroke_pen_width(3), 5);
+        assert_eq!(windows_outer_stroke_pen_width(4), 7);
+        assert_eq!(windows_outer_stroke_pen_width(5), 9);
+        assert_eq!(windows_outer_stroke_pen_width(6), 11);
+    }
+
+    #[test]
+    fn select_banner_display_keeps_anchored_display_while_visible_and_uses_cursor_on_show() {
+        assert_eq!(
+            select_banner_display(
+                false,
+                || -> Option<&'static str> {
+                    unreachable!("initial show must prefer cursor display before anchored fallback")
+                },
+                || Some("cursor-display"),
+            ),
+            Some("cursor-display")
+        );
+        assert_eq!(
+            select_banner_display(
+                true,
+                || Some("anchored-display"),
+                || -> Option<&'static str> {
+                    unreachable!("visible banner must stay anchored to its current display")
+                },
+            ),
+            Some("anchored-display")
+        );
+        assert_eq!(
+            select_banner_display(false, || Some("anchored-fallback"), || None),
+            Some("anchored-fallback")
+        );
+        assert_eq!(
+            select_banner_display(true, || None, || Some("cursor-fallback")),
+            Some("cursor-fallback")
+        );
+    }
+
     fn test_next_u64(state: &mut u64) -> u64 {
         *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = *state;
@@ -5210,6 +5350,8 @@ mod tests {
         assert_eq!(cozy_ease_out_t(1.0), 1.0);
         assert_eq!(cozy_ease_in_t(0.0), 0.0);
         assert_eq!(cozy_ease_in_t(1.0), 1.0);
+        assert!(cozy_ease_out_t(0.5) > 0.5);
+        assert!(cozy_ease_in_t(0.5) < 0.5);
 
         let mut prev_out = 0.0;
         let mut prev_in = 0.0;

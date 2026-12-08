@@ -700,6 +700,114 @@ mod tests {
     }
 
     #[test]
+    fn format_today_rest_duration_matches_spec() {
+        assert_eq!(format_today_rest_duration(0, Locale::En), "0s");
+        assert_eq!(format_today_rest_duration(0, Locale::Vi), "0s");
+
+        assert_eq!(format_today_rest_duration(1, Locale::En), "1s");
+        assert_eq!(format_today_rest_duration(45, Locale::En), "45s");
+        assert_eq!(format_today_rest_duration(45, Locale::Vi), "45g");
+
+        assert_eq!(format_today_rest_duration(60, Locale::En), "1m 0s");
+        assert_eq!(format_today_rest_duration(135, Locale::En), "2m 15s");
+        assert_eq!(format_today_rest_duration(135, Locale::Vi), "2p 15g");
+        assert_eq!(format_today_rest_duration(3599, Locale::En), "59m 59s");
+        assert_eq!(format_today_rest_duration(3599, Locale::Vi), "59p 59g");
+
+        assert_eq!(format_today_rest_duration(3600, Locale::En), "1h 0m");
+        assert_eq!(format_today_rest_duration(3600, Locale::Vi), "1g 0p");
+        assert_eq!(format_today_rest_duration(5400, Locale::En), "1h 30m");
+        assert_eq!(format_today_rest_duration(5400, Locale::Vi), "1g 30p");
+    }
+
+    #[test]
+    fn format_total_rest_duration_matches_spec() {
+        assert_eq!(format_total_rest_duration(0, Locale::En), "0 min");
+        assert_eq!(format_total_rest_duration(0, Locale::Vi), "0 phút");
+
+        assert_eq!(format_total_rest_duration(1, Locale::En), "1 sec");
+        assert_eq!(format_total_rest_duration(59, Locale::En), "59 sec");
+        assert_eq!(format_total_rest_duration(59, Locale::Vi), "59 giây");
+
+        assert_eq!(format_total_rest_duration(60, Locale::En), "1 min");
+        assert_eq!(format_total_rest_duration(60, Locale::Vi), "1 phút");
+        assert_eq!(format_total_rest_duration(3599, Locale::En), "59 min");
+        assert_eq!(format_total_rest_duration(3599, Locale::Vi), "59 phút");
+
+        assert_eq!(format_total_rest_duration(3600, Locale::En), "1.0 hrs");
+        assert_eq!(format_total_rest_duration(3600, Locale::Vi), "1,0 giờ");
+        assert_eq!(format_total_rest_duration(44_640, Locale::En), "12.4 hrs");
+        assert_eq!(format_total_rest_duration(44_640, Locale::Vi), "12,4 giờ");
+    }
+
+    #[test]
+    fn summary_and_weekday_formatters_cover_singular_plural_and_skipped_only() {
+        let empty = InsightsSummary::default();
+        assert_eq!(
+            format_today_summary(&empty, Locale::En),
+            "No breaks completed yet"
+        );
+        assert_eq!(
+            format_today_summary(&empty, Locale::Vi),
+            "Chưa có lần nghỉ nào"
+        );
+        assert_eq!(format_total_summary(&empty, Locale::En), "0 min · 0 breaks");
+        assert_eq!(
+            format_total_summary(&empty, Locale::Vi),
+            "0 phút · 0 lần nghỉ"
+        );
+
+        let skipped_only = InsightsSummary {
+            today_skipped: 1,
+            ..InsightsSummary::default()
+        };
+        assert_eq!(
+            format_today_summary(&skipped_only, Locale::En),
+            "0 breaks · 1 skipped"
+        );
+        assert_eq!(
+            format_today_summary(&skipped_only, Locale::Vi),
+            "0 lần nghỉ · 1 bỏ qua"
+        );
+
+        let postponed_only = InsightsSummary {
+            today_postponed: 2,
+            ..InsightsSummary::default()
+        };
+        assert_eq!(
+            format_today_summary(&postponed_only, Locale::En),
+            "0 breaks · 2 postponed"
+        );
+        assert_eq!(
+            format_today_summary(&postponed_only, Locale::Vi),
+            "0 lần nghỉ · 2 hoãn"
+        );
+
+        let one_break = InsightsSummary {
+            today_completed: 1,
+            today_short_completed: 1,
+            today_rest_secs: 20,
+            total_rest_secs: 20,
+            total_completed: 1,
+            ..InsightsSummary::default()
+        };
+        assert_eq!(
+            format_today_summary(&one_break, Locale::En),
+            "1 break (1 short · 0 long) · 20s"
+        );
+        assert_eq!(
+            format_total_summary(&one_break, Locale::En),
+            "20 sec · 1 break"
+        );
+
+        let thursday = ymd(2026, 12, 3);
+        assert_eq!(format_weekday_short(thursday, false, Locale::En), "Thu");
+        assert_eq!(format_weekday_short(thursday, false, Locale::Vi), "T5");
+        assert_eq!(format_weekday_short(thursday, true, Locale::En), "Today");
+        assert_eq!(format_weekday_short(thursday, true, Locale::Vi), "Hôm nay");
+    }
+
+    #[test]
     fn nsh_headless_insights_direct_file_clear_and_tab_switch_resets_confirm()
     -> Result<(), Box<dyn std::error::Error>> {
         let dir = RepoTempDir::new("direct-clear")?;

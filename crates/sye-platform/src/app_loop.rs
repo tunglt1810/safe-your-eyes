@@ -410,7 +410,7 @@ mod macos_impl {
     }
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChildWindowMatch {
     Ignore,
@@ -418,7 +418,7 @@ enum ChildWindowMatch {
     Primary,
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 const fn classify_child_window(
     window_pid: u32,
     target_pid: u32,
@@ -645,5 +645,34 @@ mod windows_impl {
                 let _ = AttachThreadInput(cur_tid, fg_tid, FALSE);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_child_window_prefers_visible_unowned_non_tool_window() {
+        assert_eq!(
+            classify_child_window(42, 42, true, false, false),
+            ChildWindowMatch::Primary
+        );
+        assert_eq!(
+            classify_child_window(42, 42, true, true, false),
+            ChildWindowMatch::Fallback
+        );
+        assert_eq!(
+            classify_child_window(42, 42, true, false, true),
+            ChildWindowMatch::Fallback
+        );
+        assert_eq!(
+            classify_child_window(42, 42, false, false, false),
+            ChildWindowMatch::Ignore
+        );
+        assert_eq!(
+            classify_child_window(99, 42, true, false, false),
+            ChildWindowMatch::Ignore
+        );
     }
 }

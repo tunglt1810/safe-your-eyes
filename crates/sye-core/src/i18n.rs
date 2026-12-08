@@ -156,6 +156,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn language_mode_resolves_and_cycles() {
+        assert_eq!(LanguageMode::System.resolve(Locale::En), Locale::En);
+        assert_eq!(LanguageMode::System.resolve(Locale::Vi), Locale::Vi);
+        assert_eq!(LanguageMode::En.resolve(Locale::Vi), Locale::En);
+        assert_eq!(LanguageMode::Vi.resolve(Locale::En), Locale::Vi);
+
+        assert_eq!(LanguageMode::System.next(), LanguageMode::En);
+        assert_eq!(LanguageMode::En.next(), LanguageMode::Vi);
+        assert_eq!(LanguageMode::Vi.next(), LanguageMode::System);
+    }
+
+    #[test]
     fn locale_parses_bcp47_and_posix_tags() {
         assert_eq!(Locale::from_tag("vi"), Some(Locale::Vi));
         assert_eq!(Locale::from_tag("vi-VN"), Some(Locale::Vi));

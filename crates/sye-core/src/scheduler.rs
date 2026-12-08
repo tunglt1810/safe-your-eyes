@@ -2299,6 +2299,26 @@ mod tests {
     }
 
     #[test]
+    fn reload_config_language_only_preserves_countdown_and_updates_locale() {
+        let clock = FakeClock::default();
+        let cfg = test_config();
+        let mut sched = Scheduler::new(cfg.clone(), &clock, 1);
+        sched.set_system_locale(Locale::En);
+        let _ = sched.handle_event(SchedulerEvent::Start);
+        clock.advance_secs(120);
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 780);
+        assert_eq!(sched.active_locale(), Locale::En);
+
+        let mut lang_only = cfg;
+        lang_only.language = crate::i18n::LanguageMode::Vi;
+        let actions = sched.handle_event(SchedulerEvent::ReloadConfig(lang_only));
+        assert!(actions.is_empty());
+        assert_eq!(sched.config().language, crate::i18n::LanguageMode::Vi);
+        assert_eq!(sched.active_locale(), Locale::Vi);
+        assert_eq!(sched.status_snapshot().seconds_until_next_break, 780);
+    }
+
+    #[test]
     fn overlay_request_uses_active_locale_for_skip_note() {
         let clock = FakeClock::default();
         let cfg = Config {

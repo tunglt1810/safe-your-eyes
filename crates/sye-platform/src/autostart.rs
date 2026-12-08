@@ -148,18 +148,18 @@ fn should_bootout_launchd_job(launchctl_print_stdout: &str) -> bool {
         .any(|line| line.trim() == "state = running")
 }
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 const WINDOWS_STARTUP_TASK_DISABLED: i32 = 0;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 const WINDOWS_STARTUP_TASK_DISABLED_BY_USER: i32 = 1;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 const WINDOWS_STARTUP_TASK_ENABLED: i32 = 2;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 const WINDOWS_STARTUP_TASK_DISABLED_BY_POLICY: i32 = 3;
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 const WINDOWS_STARTUP_TASK_ENABLED_BY_POLICY: i32 = 4;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 const fn interpret_windows_startup_task_state(state: i32) -> Option<bool> {
     match state {
         WINDOWS_STARTUP_TASK_ENABLED | WINDOWS_STARTUP_TASK_ENABLED_BY_POLICY => Some(true),
@@ -1099,5 +1099,30 @@ mod tests {
         assert!(is_windows_startup_approved(Some(&[0x06, 0, 0, 0])));
         assert!(!is_windows_startup_approved(Some(&[0x03, 0, 0, 0])));
         assert!(!is_windows_startup_approved(Some(&[0x07, 0, 0, 0])));
+    }
+
+    #[test]
+    fn windows_startup_task_state_maps_enabled_disabled_and_unknown_values() {
+        assert_eq!(
+            interpret_windows_startup_task_state(WINDOWS_STARTUP_TASK_ENABLED),
+            Some(true)
+        );
+        assert_eq!(
+            interpret_windows_startup_task_state(WINDOWS_STARTUP_TASK_ENABLED_BY_POLICY),
+            Some(true)
+        );
+        assert_eq!(
+            interpret_windows_startup_task_state(WINDOWS_STARTUP_TASK_DISABLED),
+            Some(false)
+        );
+        assert_eq!(
+            interpret_windows_startup_task_state(WINDOWS_STARTUP_TASK_DISABLED_BY_USER),
+            Some(false)
+        );
+        assert_eq!(
+            interpret_windows_startup_task_state(WINDOWS_STARTUP_TASK_DISABLED_BY_POLICY),
+            Some(false)
+        );
+        assert_eq!(interpret_windows_startup_task_state(99), None);
     }
 }

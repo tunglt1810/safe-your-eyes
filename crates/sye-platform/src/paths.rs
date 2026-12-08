@@ -139,6 +139,26 @@ mod tests {
     use crate::test_util::TestTempDir;
 
     #[test]
+    fn resolve_returns_expected_filenames() -> Result<(), Box<dyn std::error::Error>> {
+        let paths = AppPaths::resolve()?;
+        assert_eq!(
+            paths.config_file.file_name().and_then(|s| s.to_str()),
+            Some("config.toml")
+        );
+        assert_eq!(
+            paths.session_file.file_name().and_then(|s| s.to_str()),
+            Some("session.toml")
+        );
+        assert_eq!(
+            paths.insights_file.file_name().and_then(|s| s.to_str()),
+            Some("insights.toml")
+        );
+        assert_eq!(paths.insights_file.parent(), paths.session_file.parent());
+        assert!(!paths.socket_path.as_os_str().is_empty());
+        Ok(())
+    }
+
+    #[test]
     fn with_overrides_replaces_config_session_and_socket() -> Result<(), Box<dyn std::error::Error>>
     {
         let tmp = TestTempDir::new("paths")?;

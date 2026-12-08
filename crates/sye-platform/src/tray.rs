@@ -1207,6 +1207,126 @@ mod tests {
     }
 
     #[test]
+    fn map_menu_id_covers_all_interactive_items() {
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_ENABLE),
+            Some(TrayEvent::Enable)
+        );
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_DISABLE_30M),
+            Some(TrayEvent::Disable { minutes: Some(30) })
+        );
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_DISABLE_1H),
+            Some(TrayEvent::Disable { minutes: Some(60) })
+        );
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_DISABLE_2H),
+            Some(TrayEvent::Disable { minutes: Some(120) })
+        );
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_DISABLE_3H),
+            Some(TrayEvent::Disable { minutes: Some(180) })
+        );
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_DISABLE_FOREVER),
+            Some(TrayEvent::Disable { minutes: None })
+        );
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_TAKE_ANY),
+            Some(TrayEvent::TakeBreak { kind: None })
+        );
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_TAKE_SHORT),
+            Some(TrayEvent::TakeBreak {
+                kind: Some(BreakType::Short)
+            })
+        );
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_TAKE_LONG),
+            Some(TrayEvent::TakeBreak {
+                kind: Some(BreakType::Long)
+            })
+        );
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_SETTINGS),
+            Some(TrayEvent::OpenSettings)
+        );
+        #[cfg(not(feature = "msstore"))]
+        assert_eq!(
+            map_menu_id_to_event(MENU_ID_UPDATE),
+            Some(TrayEvent::UpdateApp)
+        );
+        #[cfg(feature = "msstore")]
+        assert_eq!(map_menu_id_to_event("sye.update"), None);
+        assert_eq!(map_menu_id_to_event(MENU_ID_QUIT), Some(TrayEvent::Quit));
+        assert_eq!(map_menu_id_to_event(MENU_ID_STATUS), None);
+        assert_eq!(map_menu_id_to_event("unknown"), None);
+        #[cfg(not(feature = "msstore"))]
+        {
+            assert_eq!(
+                format_update_menu_label_localized("0.2.0", false, Locale::En),
+                "Update available (v0.2.0)"
+            );
+            assert_eq!(
+                format_update_menu_label_localized("v0.2.0", true, Locale::En),
+                "Updating to v0.2.0..."
+            );
+        }
+    }
+
+    #[test]
+    fn status_and_tooltip_format_all_scheduler_states() {
+        let waiting = sample_snapshot(SchedulerState::Waiting, true);
+        assert_eq!(
+            format_tooltip_localized(&waiting, Locale::En),
+            "Safe Your Eyes — Next short break in 14:50"
+        );
+        assert_eq!(
+            tray_tooltip_for_platform_localized(&waiting, true, Locale::En),
+            None
+        );
+        assert_eq!(
+            tray_tooltip_for_platform_localized(&waiting, false, Locale::En).as_deref(),
+            Some("Safe Your Eyes — Next short break in 14:50")
+        );
+        assert_eq!(icon_state_for_snapshot(&waiting), TrayIconState::Enabled);
+
+        let mut pre = sample_snapshot(SchedulerState::PreBreak, true);
+        pre.seconds_until_next_break = 10;
+        assert_eq!(
+            format_status_label_localized(&pre, Locale::En),
+            "Break starting in 00:10"
+        );
+        assert_eq!(icon_state_for_snapshot(&pre), TrayIconState::PreBreak);
+
+        let resting = sample_snapshot(SchedulerState::Resting, true);
+        assert_eq!(
+            format_status_label_localized(&resting, Locale::En),
+            "Paused (idle/resting)"
+        );
+
+        let mut stopped = sample_snapshot(SchedulerState::Stopped, false);
+        assert_eq!(
+            format_status_label_localized(&stopped, Locale::En),
+            "Disabled until restart"
+        );
+        assert_eq!(icon_state_for_snapshot(&stopped), TrayIconState::Disabled);
+
+        stopped.disabled_until_unix_secs = Some(1_800_000_000);
+        assert_eq!(
+            format_status_label_localized(&stopped, Locale::En),
+            "Disabled (timed)"
+        );
+
+        stopped.has_breaks = false;
+        assert_eq!(
+            format_status_label_localized(&stopped, Locale::En),
+            "No breaks configured"
+        );
+    }
+
+    #[test]
     fn snapshot_dedup_and_live_countdown_progression() {
         let mut last = None;
         let waiting = sample_snapshot(SchedulerState::Waiting, true);
@@ -1304,5 +1424,42 @@ mod tests {
             compute_macos_tooltip_origin(right_edge_icon, Some(screen), (240.0, 26.0)),
             (1266.0, 926.0)
         );
+    }
+
+    #[test]
+    fn tray_menu_item_enablement_matches_scheduler_guards() {
+        let all_states = [
+            SchedulerState::Start,
+            SchedulerState::Waiting,
+            SchedulerState::PreBreak,
+            SchedulerState::Break,
+            SchedulerState::Stopped,
+            SchedulerState::Quit,
+            SchedulerState::Resting,
+        ];
+        for state in all_states {
+            for menu_locked in [false, true] {
+                let mut snap = sample_snapshot(state, state != SchedulerState::Stopped);
+                snap.menu_locked = menu_locked;
+                assert_eq!(
+                    can_enable_settings_item(&snap),
+                    !menu_locked && !matches!(state, SchedulerState::Break | SchedulerState::Quit)
+                );
+                #[cfg(not(feature = "msstore"))]
+                for updating in [false, true] {
+                    assert_eq!(
+                        can_enable_update_item(&snap, updating),
+                        !updating
+                            && !menu_locked
+                            && !matches!(
+                                state,
+                                SchedulerState::PreBreak
+                                    | SchedulerState::Break
+                                    | SchedulerState::Quit
+                            )
+                    );
+                }
+            }
+        }
     }
 }

@@ -904,6 +904,44 @@ mod tests {
     }
 
     #[test]
+    fn update_elapsed_is_monotonic() {
+        let mut vm = OverlayViewModel::new(sample_request());
+        let _ = vm.update_elapsed(Duration::from_secs(5));
+        let _ = vm.update_elapsed(Duration::from_secs(2));
+        assert_eq!(vm.elapsed(), Duration::from_secs(5));
+    }
+
+    #[test]
+    fn fade_in_alpha_and_progress_behave_at_boundaries() {
+        let mut req = sample_request();
+        req.fade_in_ms = 1000;
+        req.duration_secs = 10;
+        let mut vm = OverlayViewModel::new(req);
+
+        assert_eq!(vm.fade_in_alpha(), 0.0);
+        assert_eq!(vm.progress(), 0.0);
+
+        let _ = vm.tick(Duration::from_millis(500));
+        assert!((vm.fade_in_alpha() - 0.5).abs() < 1e-4);
+        assert!((vm.progress() - 0.05).abs() < 1e-4);
+
+        let _ = vm.tick(Duration::from_secs(2));
+        assert_eq!(vm.fade_in_alpha(), 1.0);
+        assert!((vm.progress() - 0.25).abs() < 1e-4);
+
+        let mut zero_req = sample_request();
+        zero_req.fade_in_ms = 0;
+        zero_req.duration_secs = 0;
+        let mut zero_vm = OverlayViewModel::new(zero_req);
+        assert_eq!(zero_vm.fade_in_alpha(), 1.0);
+        assert_eq!(zero_vm.progress(), 1.0);
+        assert_eq!(
+            zero_vm.tick(Duration::ZERO),
+            Some(&OverlayOutcome::Completed)
+        );
+    }
+
+    #[test]
     fn shortcut_lock_blocks_skip_and_postpone_until_elapsed() {
         let mut vm = OverlayViewModel::new(sample_request());
         assert!(vm.is_shortcut_locked());
@@ -948,6 +986,19 @@ mod tests {
     }
 
     #[test]
+    fn postpone_disabled_hides_and_blocks_postpone() {
+        let mut req = sample_request();
+        req.allow_postpone = false;
+        req.shortcut_disable_secs = 0;
+        let mut vm = OverlayViewModel::new(req);
+
+        assert!(!vm.show_postpone_button());
+        assert!(!vm.can_postpone());
+        assert_eq!(vm.handle_key(OverlayKey::Space), None);
+        assert_eq!(vm.trigger_postpone(), None);
+    }
+
+    #[test]
     fn outcome_latching_is_idempotent_first_wins() {
         let mut req = sample_request();
         req.shortcut_disable_secs = 0;
@@ -969,6 +1020,104 @@ mod tests {
             vm.tick(Duration::from_secs(60)),
             Some(&OverlayOutcome::Postponed { duration_secs: 300 })
         );
+    }
+
+    #[test]
+    fn external_close_latches_closed_when_unlatched() {
+        let mut vm = OverlayViewModel::new(sample_request());
+        assert_eq!(vm.resolved_outcome(), OverlayOutcome::Closed);
+        assert_eq!(vm.trigger_external_close(), Some(&OverlayOutcome::Closed));
+        assert!(vm.should_close());
+    }
+
+    #[test]
+    fn remaining_ratios_drain_from_full_to_empty() {
+        let mut req = sample_request();
+        req.duration_secs = 10;
+        let mut vm = OverlayViewModel::new(req);
+
+        assert_eq!(vm.remaining_ratio(), 1.0);
+        assert_eq!(vm.remaining_ratio_discrete(), 1.0);
+
+        let _ = vm.tick(Duration::from_millis(500));
+        assert!((vm.remaining_ratio() - 0.95).abs() < 1e-4);
+        assert_eq!(vm.remaining_ratio_discrete(), 1.0);
+
+        let _ = vm.tick(Duration::from_millis(2000));
+        assert!((vm.remaining_ratio() - 0.75).abs() < 1e-4);
+        assert!((vm.remaining_ratio_discrete() - 0.8).abs() < 1e-4);
+
+        let _ = vm.tick(Duration::from_millis(7500));
+        assert_eq!(vm.remaining_ratio(), 0.0);
+        assert_eq!(vm.remaining_ratio_discrete(), 0.0);
+
+        let mut zero_req = sample_request();
+        zero_req.duration_secs = 0;
+        let zero_vm = OverlayViewModel::new(zero_req);
+        assert_eq!(zero_vm.remaining_ratio(), 0.0);
+        assert_eq!(zero_vm.remaining_ratio_discrete(), 0.0);
+    }
+
+    #[test]
+    fn overlay_window_options_configure_borderless_above_dock_all_workspaces() {
+        let opts = overlay_main_window_options();
+        assert_eq!(opts.attributes.frame, Some(WindowFrameStyle::None));
+        assert_eq!(opts.attributes.level, Some(WindowLevel::AboveDock));
+        assert_eq!(opts.attributes.workspaces, Some(Workspaces::All));
+        assert_eq!(opts.attributes.resizable, Some(false));
+        assert_eq!(opts.attributes.movable, Some(false));
+        assert_eq!(opts.attributes.minimizable, Some(false));
+        assert_eq!(opts.attributes.maximizable, Some(false));
+        assert_eq!(opts.attributes.closable, Some(false));
+        assert_eq!(opts.attributes.focusable, Some(true));
+        assert_eq!(opts.attributes.activate, Some(true));
+        assert_eq!(opts.attributes.close_on_escape, Some(false));
+        assert_eq!(opts.attributes.close_on_blur, Some(false));
+        assert_eq!(opts.attributes.close_on_press, Some(false));
+        assert_eq!(opts.attributes.taskbar, Some(cfg!(target_os = "windows")));
+        assert_eq!(opts.attributes.shadow, Some(false));
+        assert_eq!(opts.attributes.transparent, Some(true));
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        assert_eq!(
+            opts.default_mode,
+            Some(nsh_core::desktop::WindowMode::FullScreen)
+        );
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        assert_eq!(opts.default_mode, None);
+
+        let fallback = overlay_main_window_options_for_primary(None);
+        #[cfg(not(target_os = "windows"))]
+        assert_eq!(fallback.default_size, Some(size(px(1920.0), px(1080.0))));
+        #[cfg(target_os = "windows")]
+        assert_eq!(fallback.default_size, None);
+        assert_eq!(fallback.default_position, None);
+
+        let custom = overlay_main_window_options_for_primary(Some(crate::MonitorRect {
+            x: 1920.0,
+            y: -180.0,
+            width: 2560.0,
+            height: 1440.0,
+            is_primary: true,
+        }));
+        assert_eq!(custom.default_size, Some(size(px(2560.0), px(1440.0))));
+        assert_eq!(
+            custom.default_position,
+            Some(WindowPosition::At(point(px(1920.0), px(-180.0))))
+        );
+
+        let sec = secondary_window_attributes();
+        assert_eq!(sec.frame, Some(WindowFrameStyle::None));
+        assert_eq!(sec.level, Some(WindowLevel::AboveDock));
+        assert_eq!(sec.workspaces, Some(Workspaces::All));
+        assert_eq!(sec.closable, Some(false));
+        assert_eq!(sec.close_on_escape, Some(false));
+        assert_eq!(sec.close_on_blur, Some(false));
+        assert_eq!(sec.close_on_press, Some(false));
+        assert_eq!(sec.taskbar, Some(false));
+        assert_eq!(sec.shadow, Some(false));
+        assert_eq!(sec.activate, Some(false));
+        assert_eq!(sec.focusable, Some(false));
+        assert_eq!(sec.transparent, Some(true));
     }
 
     static OVERLAY_ROOT_TEST_LOCK: Mutex<()> = Mutex::new(());
@@ -1150,6 +1299,35 @@ mod tests {
             primary_focused,
             "Primary overlay window must request focus on launch"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn nsh_headless_overlay_renders_vietnamese_locale_and_default_exercise()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use nsh_engine::{EngineConfig, Points, Root, Size};
+        use nsh_testing::Headless;
+
+        #[component]
+        fn ViOverlayHost() -> impl IntoElement {
+            let mut req = sample_request();
+            req.locale = sye_core::Locale::Vi;
+            req.shortcut_disable_secs = 0;
+            req.status_note = Some("Đã bỏ qua hoặc hoãn 1/2 lần nghỉ liên tiếp".to_owned());
+            build_overlay_view(req, Arc::new(Mutex::new(None)), false, None, None)
+        }
+
+        let mut app = Headless::start(EngineConfig {
+            viewport: Size::new(Points(1024.0), Points(640.0)),
+            ..EngineConfig::new(Root::of::<ViOverlayHost>())
+        })
+        .map_err(|e| e.to_string())?;
+
+        app.wait_for("NGHỈ NGẮN")?;
+        app.wait_for("Nhìn tập trung vào một điểm ở xa")?;
+        app.wait_for("Đã bỏ qua hoặc hoãn 1/2 lần nghỉ liên tiếp")?;
+        app.wait_for("Hoãn (Space)")?;
+        app.wait_for("Bỏ qua (Esc)")?;
         Ok(())
     }
 }

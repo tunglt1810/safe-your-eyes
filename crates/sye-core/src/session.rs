@@ -141,7 +141,10 @@ mod tests {
         let saved = repo_tmp.join("session.toml");
         let custom = SessionState {
             short_index: 2,
+            long_index: 2,
+            long_remaining_secs: Some(900),
             consecutive_skips: 1,
+            saved_at_unix_secs: Some(1_700_000_000),
             ..SessionState::default()
         };
         custom.save_to_path(&saved)?;

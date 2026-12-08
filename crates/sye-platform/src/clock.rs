@@ -80,7 +80,7 @@ fn utc_date_from_unix_secs(secs: u64) -> LocalDate {
     LocalDate::from_unix_secs(i64::try_from(secs).unwrap_or(i64::MAX))
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn try_local_date(year: i32, month: u32, day: u32) -> Option<LocalDate> {
     if !(0..=9999).contains(&year) {
         return None;
@@ -559,6 +559,22 @@ mod tests {
             unbiased_ticks_to_duration(0, u64::MAX),
             Duration::new(1_844_674_407_370, 955_161_500)
         );
+    }
+
+    #[test]
+    fn try_local_date_validates_calendar_bounds_and_leap_years() {
+        assert_eq!(
+            try_local_date(2024, 2, 29),
+            Some(LocalDate {
+                year: 2024,
+                month: 2,
+                day: 29,
+            })
+        );
+        assert_eq!(try_local_date(2023, 2, 29), None);
+        assert_eq!(try_local_date(2024, 13, 1), None);
+        assert_eq!(try_local_date(-1, 1, 1), None);
+        assert_eq!(try_local_date(10_000, 1, 1), None);
     }
 
     fn build_test_tzif_v2(

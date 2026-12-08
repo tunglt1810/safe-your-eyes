@@ -145,6 +145,10 @@ mod tests {
 
     #[test]
     fn wav_exhaustive_all_256_volumes_and_both_kinds() -> Result<(), Box<dyn std::error::Error>> {
+        assert_ne!(
+            synthesize_chime_wav(ChimeKind::PreBreak, 100),
+            synthesize_chime_wav(ChimeKind::PostBreak, 100)
+        );
         for kind in [ChimeKind::PreBreak, ChimeKind::PostBreak] {
             let max_wav = synthesize_chime_wav(kind, 100);
             let mut prev_peak: i32 = 0;

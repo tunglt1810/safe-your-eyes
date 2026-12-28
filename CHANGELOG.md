@@ -2,16 +2,17 @@
 
 All notable changes to Safe Your Eyes are recorded in this file.
 
-## [Unreleased]
+## [0.9.1] - 2026-12-28
 
 ### Changed
 
-- Upgrade Native Shell (`nsh`) to `0.8.1`.
+- Upgrade Native Shell (`nsh`) to `0.8.1` (#62).
 
 ### Fixed
 
-- macOS smart meeting detection: gate CoreAudio per-process input checks on active non-virtual physical microphones, filter per-process input bindings via `kAudioProcessPropertyDevices` (preventing false positives on duplex headsets/DACs and system audio taps), and exclude macOS system audio/capture UI daemons (such as `MediaRemoteUIService`, `screencaptureui`, and `replayd`).
-- Settings: open the About & Support tab without a delay by rendering the support QR code as one image instead of one view per module.
+- macOS smart meeting detection: gate CoreAudio per-process input checks on active non-virtual physical microphones, filter per-process input bindings via `kAudioProcessPropertyDevices` (preventing false positives on duplex headsets/DACs and system audio taps), and exclude macOS system audio/capture UI daemons (such as `MediaRemoteUIService`, `screencaptureui`, and `replayd`) (#66).
+- Settings: allow opening Settings during an unlocked pre-break banner (#63).
+- Settings: open the About & Support tab without a delay by rendering the support QR code as one image instead of one view per module (#62).
 
 ## [0.9.0] - 2026-12-04
 

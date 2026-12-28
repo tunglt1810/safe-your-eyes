@@ -111,7 +111,7 @@ fn utc_offset_from_tzif(bytes: &[u8], unix_secs: i64) -> Option<i32> {
     let v1_charcnt = read_be_u32(bytes, 40)?;
 
     let (data_start, time_size, timecnt, typecnt, footer_start) =
-        if matches!(v1_version, b'2' | b'3' | b'4') {
+        if matches!(v1_version, b'2'..=b'4') {
             let v1_body = v1_timecnt
                 .checked_mul(4)?
                 .checked_add(v1_timecnt)?

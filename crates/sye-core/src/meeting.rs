@@ -2,8 +2,14 @@ use crate::policies::{DndContext, normalize_process_stem};
 
 const EXCLUDED_MEETING_PROCESSES: &[&str] = &[
     "siri",
+    "com.apple.siri",
     "sirincservice",
+    "com.apple.sirincservice",
     "corespeechd",
+    "com.apple.corespeech",
+    "com.apple.corespeechd",
+    "assistantd",
+    "com.apple.assistantd",
     "speechrecognition",
     "com.apple.speechrecognitioncore",
     "dictation",
@@ -20,7 +26,21 @@ const EXCLUDED_MEETING_PROCESSES: &[&str] = &[
     "voicemeeter8",
     "nvidia broadcast",
     "coreaudiod",
+    "com.apple.audio.coreaudiod",
     "audiomxd",
+    "com.apple.audiomxd",
+    "mediaremoteui",
+    "com.apple.mediaremoteui",
+    "mediaremoteuiservice",
+    "com.apple.mediaremoteuiservice",
+    "mediaremoted",
+    "com.apple.mediaremoted",
+    "controlcenter",
+    "com.apple.controlcenter",
+    "screencaptureui",
+    "com.apple.screencaptureui",
+    "replayd",
+    "com.apple.replayd",
     "pavucontrol",
     "gnome-control-center",
     "pulseaudio",
@@ -648,6 +668,56 @@ mod tests {
             let proc_mangled = format!("  {}.EXE ", proc_base.to_uppercase());
             assert!(is_meeting_window_title(Some(proc_base), lower_title));
             assert!(is_meeting_window_title(Some(&proc_mangled), upper_title));
+        }
+    }
+
+    #[test]
+    fn macos_system_exclusions_ignore_audio_ui_daemons_but_keep_call_services() {
+        for excluded in [
+            "com.apple.siri",
+            "com.apple.sirincservice",
+            "com.apple.corespeech",
+            "com.apple.corespeechd",
+            "assistantd",
+            "com.apple.assistantd",
+            "com.apple.audio.coreaudiod",
+            "com.apple.audiomxd",
+            "mediaremoteui",
+            "com.apple.mediaremoteui",
+            "MediaRemoteUIService",
+            "com.apple.MediaRemoteUIService",
+            "mediaremoted",
+            "com.apple.mediaremoted",
+            "ControlCenter",
+            "com.apple.controlcenter",
+            "screencaptureui",
+            "com.apple.screencaptureui",
+            "replayd",
+            "com.apple.replayd",
+        ] {
+            let mangled = format!("  {}  ", excluded.to_uppercase());
+            assert!(
+                is_excluded_meeting_process(Some(excluded)),
+                "expected excluded process for {excluded}"
+            );
+            assert!(
+                is_excluded_meeting_process(Some(&mangled)),
+                "expected excluded process for {mangled}"
+            );
+        }
+
+        for real_call_service in [
+            "avconferenced",
+            "com.apple.avconferenced",
+            "callservicesd",
+            "com.apple.TelephonyUtilities",
+            "MacInCallService",
+            "com.apple.InCallService",
+        ] {
+            assert!(
+                !is_excluded_meeting_process(Some(real_call_service)),
+                "did not expect excluded process for {real_call_service}"
+            );
         }
     }
 }

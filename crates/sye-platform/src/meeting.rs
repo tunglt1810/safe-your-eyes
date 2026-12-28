@@ -447,8 +447,124 @@ fn is_macos_excluded_camera_device(name: Option<&str>) -> bool {
 }
 
 #[cfg(any(target_os = "macos", test))]
-const fn should_fallback_macos_input_devices(process_list_supported: bool) -> bool {
-    !process_list_supported
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MacOsInputDeviceState {
+    RunningPhysical,
+    Idle,
+    Unavailable,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_macos_aggregate_excluded<T>(
+    sub_devices: Option<impl IntoIterator<Item = T>>,
+    mut has_physical_input: impl FnMut(&T) -> bool,
+) -> bool {
+    let Some(sub_devices) = sub_devices else {
+        return false;
+    };
+    !sub_devices.into_iter().any(|sub| has_physical_input(&sub))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn classify_macos_input_devices<T>(
+    devices: Option<impl IntoIterator<Item = T>>,
+    mut is_physical_input: impl FnMut(&T) -> bool,
+    mut is_running: impl FnMut(&T) -> bool,
+) -> MacOsInputDeviceState {
+    let Some(devices) = devices else {
+        return MacOsInputDeviceState::Unavailable;
+    };
+    for dev in devices {
+        if !is_physical_input(&dev) {
+            continue;
+        }
+        if is_running(&dev) {
+            return MacOsInputDeviceState::RunningPhysical;
+        }
+    }
+    MacOsInputDeviceState::Idle
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MacOsProcessInputBinding {
+    Physical,
+    VirtualOnly,
+    NoInputDevice,
+    Unknown,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn classify_macos_process_input_binding<T>(
+    device_ids: Option<impl IntoIterator<Item = T>>,
+    mut is_known_excluded: impl FnMut(&T) -> bool,
+) -> MacOsProcessInputBinding {
+    let Some(device_ids) = device_ids else {
+        return MacOsProcessInputBinding::Unknown;
+    };
+    let mut saw_any = false;
+    for dev_id in device_ids {
+        saw_any = true;
+        if !is_known_excluded(&dev_id) {
+            return MacOsProcessInputBinding::Physical;
+        }
+    }
+    if saw_any {
+        MacOsProcessInputBinding::VirtualOnly
+    } else {
+        MacOsProcessInputBinding::NoInputDevice
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MacOsActiveInputProcess {
+    excluded: bool,
+    app_id: Option<String>,
+    binding: MacOsProcessInputBinding,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn apply_macos_mic_detection(
+    input_state: MacOsInputDeviceState,
+    process_list: Option<&[MacOsActiveInputProcess]>,
+    snapshot: &mut MeetingSnapshot,
+) {
+    if input_state == MacOsInputDeviceState::Idle {
+        return;
+    }
+    let Some(processes) = process_list else {
+        if input_state == MacOsInputDeviceState::RunningPhysical {
+            snapshot.mark_detected();
+        }
+        return;
+    };
+    let has_physical_process = processes
+        .iter()
+        .any(|proc_info| proc_info.binding == MacOsProcessInputBinding::Physical);
+    for proc_info in processes {
+        if proc_info.excluded {
+            continue;
+        }
+        let accepted = match proc_info.binding {
+            MacOsProcessInputBinding::Physical | MacOsProcessInputBinding::Unknown => true,
+            MacOsProcessInputBinding::VirtualOnly => has_physical_process,
+            MacOsProcessInputBinding::NoInputDevice => false,
+        };
+        if !accepted {
+            continue;
+        }
+        if let Some(app_id) = proc_info
+            .app_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            snapshot.push_app(app_id);
+        } else {
+            snapshot.mark_detected();
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -513,8 +629,10 @@ mod macos_impl {
     use sye_core::{is_active_call_helper_process, is_excluded_meeting_process};
 
     use super::{
-        MeetingSnapshot, is_macos_excluded_audio_device, is_macos_excluded_camera_device,
-        should_fallback_macos_input_devices,
+        MacOsActiveInputProcess, MacOsInputDeviceState, MeetingSnapshot, apply_macos_mic_detection,
+        classify_macos_input_devices, classify_macos_process_input_binding,
+        is_macos_aggregate_excluded, is_macos_excluded_audio_device,
+        is_macos_excluded_camera_device,
     };
     use crate::dnd::extract_executable_file_name;
 
@@ -531,9 +649,13 @@ mod macos_impl {
     const K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST: u32 = fourcc(b"prs#");
     const K_AUDIO_PROCESS_PROPERTY_PID: u32 = fourcc(b"ppid");
     const K_AUDIO_PROCESS_PROPERTY_BUNDLE_ID: u32 = fourcc(b"pbid");
+    const K_AUDIO_PROCESS_PROPERTY_DEVICES: u32 = fourcc(b"pdv#");
     const K_AUDIO_PROCESS_PROPERTY_IS_RUNNING_INPUT: u32 = fourcc(b"piri");
     const K_AUDIO_DEVICE_PROPERTY_TRANSPORT_TYPE: u32 = fourcc(b"tran");
+    const K_AUDIO_DEVICE_TRANSPORT_TYPE_AGGREGATE: u32 = fourcc(b"grup");
+    const K_AUDIO_DEVICE_TRANSPORT_TYPE_AUTO_AGGREGATE: u32 = fourcc(b"fgrp");
     const K_AUDIO_DEVICE_TRANSPORT_TYPE_VIRTUAL: u32 = fourcc(b"virt");
+    const K_AUDIO_AGGREGATE_DEVICE_PROPERTY_ACTIVE_SUB_DEVICE_LIST: u32 = fourcc(b"agrp");
     const K_AUDIO_DEVICE_PROPERTY_STREAMS: u32 = fourcc(b"stm#");
     const K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_RUNNING_SOMEWHERE: u32 = fourcc(b"gone");
 
@@ -693,16 +815,15 @@ mod macos_impl {
         take_cf_string(cf_str)
     }
 
-    fn read_audio_object_id_list(selector: u32) -> Option<Vec<u32>> {
+    fn read_audio_object_id_list(object_id: u32, selector: u32, scope: u32) -> Option<Vec<u32>> {
         let addr = AudioObjectPropertyAddress {
             m_selector: selector,
-            m_scope: K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+            m_scope: scope,
             m_element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
         };
-        // SAFETY: `addr` is a valid `AudioObjectPropertyAddress` for the system object.
+        // SAFETY: `addr` is a valid `AudioObjectPropertyAddress` for `object_id`.
         #[expect(unsafe_code, reason = "CoreAudio property availability check")]
-        let has_prop =
-            unsafe { AudioObjectHasProperty(K_AUDIO_OBJECT_SYSTEM_OBJECT, &raw const addr) };
+        let has_prop = unsafe { AudioObjectHasProperty(object_id, &raw const addr) };
         if has_prop == 0 {
             return None;
         }
@@ -711,7 +832,7 @@ mod macos_impl {
         #[expect(unsafe_code, reason = "CoreAudio array size query")]
         let status = unsafe {
             AudioObjectGetPropertyDataSize(
-                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                object_id,
                 &raw const addr,
                 0,
                 ptr::null(),
@@ -736,7 +857,7 @@ mod macos_impl {
         #[expect(unsafe_code, reason = "CoreAudio array data query")]
         let status = unsafe {
             AudioObjectGetPropertyData(
-                K_AUDIO_OBJECT_SYSTEM_OBJECT,
+                object_id,
                 &raw const addr,
                 0,
                 ptr::null(),
@@ -789,13 +910,50 @@ mod macos_impl {
         })
     }
 
-    fn query_process_mic_list(self_pid: i32, snapshot: &mut MeetingSnapshot) -> bool {
-        let Some(process_ids) =
-            read_audio_object_id_list(K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST)
-        else {
-            return false;
-        };
+    fn is_audio_device_excluded(device_id: u32) -> bool {
+        is_audio_device_excluded_inner(device_id, true)
+    }
 
+    fn is_audio_device_excluded_inner(device_id: u32, check_aggregate: bool) -> bool {
+        let transport = read_audio_u32(device_id, K_AUDIO_DEVICE_PROPERTY_TRANSPORT_TYPE);
+        if transport == Some(K_AUDIO_DEVICE_TRANSPORT_TYPE_VIRTUAL) {
+            return true;
+        }
+        let name = read_audio_cf_string(device_id, K_AUDIO_OBJECT_PROPERTY_NAME);
+        if is_macos_excluded_audio_device(name.as_deref(), false) {
+            return true;
+        }
+        if check_aggregate
+            && matches!(
+                transport,
+                Some(
+                    K_AUDIO_DEVICE_TRANSPORT_TYPE_AGGREGATE
+                        | K_AUDIO_DEVICE_TRANSPORT_TYPE_AUTO_AGGREGATE
+                )
+            )
+        {
+            return is_macos_aggregate_excluded(
+                read_audio_object_id_list(
+                    device_id,
+                    K_AUDIO_AGGREGATE_DEVICE_PROPERTY_ACTIVE_SUB_DEVICE_LIST,
+                    K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+                ),
+                |&sub_id| {
+                    audio_device_has_input_streams(sub_id)
+                        && !is_audio_device_excluded_inner(sub_id, false)
+                },
+            );
+        }
+        false
+    }
+
+    fn query_process_mic_list(self_pid: i32) -> Option<Vec<MacOsActiveInputProcess>> {
+        let process_ids = read_audio_object_id_list(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            K_AUDIO_HARDWARE_PROPERTY_PROCESS_OBJECT_LIST,
+            K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        )?;
+        let mut processes = Vec::new();
         for proc_obj_id in process_ids {
             if !read_audio_u32(proc_obj_id, K_AUDIO_PROCESS_PROPERTY_IS_RUNNING_INPUT)
                 .is_some_and(|running| running != 0)
@@ -810,25 +968,29 @@ mod macos_impl {
             let (ns_exe_name, ns_localized_name) = inspect_ns_running_app_names(pid);
             let proc_name = query_macos_proc_name(pid);
 
-            if is_excluded_meeting_process(bundle_id.as_deref())
+            let excluded = is_excluded_meeting_process(bundle_id.as_deref())
                 || is_excluded_meeting_process(ns_exe_name.as_deref())
                 || is_excluded_meeting_process(ns_localized_name.as_deref())
-                || is_excluded_meeting_process(proc_name.as_deref())
-            {
-                continue;
-            }
-
-            if let Some(app_id) = bundle_id
+                || is_excluded_meeting_process(proc_name.as_deref());
+            let binding = classify_macos_process_input_binding(
+                read_audio_object_id_list(
+                    proc_obj_id,
+                    K_AUDIO_PROCESS_PROPERTY_DEVICES,
+                    K_AUDIO_OBJECT_PROPERTY_SCOPE_INPUT,
+                ),
+                |&dev_id| is_audio_device_excluded(dev_id),
+            );
+            let app_id = bundle_id
                 .or(ns_exe_name)
                 .or(ns_localized_name)
-                .or(proc_name)
-            {
-                snapshot.push_app(&app_id);
-            } else {
-                snapshot.mark_detected();
-            }
+                .or(proc_name);
+            processes.push(MacOsActiveInputProcess {
+                excluded,
+                app_id,
+                binding,
+            });
         }
-        true
+        Some(processes)
     }
 
     fn audio_device_has_input_streams(device_id: u32) -> bool {
@@ -852,30 +1014,25 @@ mod macos_impl {
         status == 0 && size > 0
     }
 
-    fn query_physical_input_devices(snapshot: &mut MeetingSnapshot) {
-        let Some(device_ids) = read_audio_object_id_list(K_AUDIO_HARDWARE_PROPERTY_DEVICES) else {
-            return;
-        };
-        for device_id in device_ids {
-            if !audio_device_has_input_streams(device_id) {
-                continue;
-            }
-            let is_virtual = read_audio_u32(device_id, K_AUDIO_DEVICE_PROPERTY_TRANSPORT_TYPE)
-                == Some(K_AUDIO_DEVICE_TRANSPORT_TYPE_VIRTUAL);
-            let name = read_audio_cf_string(device_id, K_AUDIO_OBJECT_PROPERTY_NAME);
-            if is_macos_excluded_audio_device(name.as_deref(), is_virtual) {
-                continue;
-            }
-            if read_audio_u32(
-                device_id,
-                K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_RUNNING_SOMEWHERE,
-            )
-            .is_some_and(|running| running != 0)
-            {
-                snapshot.mark_detected();
-                return;
-            }
-        }
+    fn query_physical_input_device_state() -> MacOsInputDeviceState {
+        let device_ids = read_audio_object_id_list(
+            K_AUDIO_OBJECT_SYSTEM_OBJECT,
+            K_AUDIO_HARDWARE_PROPERTY_DEVICES,
+            K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL,
+        );
+        classify_macos_input_devices(
+            device_ids,
+            |&device_id| {
+                audio_device_has_input_streams(device_id) && !is_audio_device_excluded(device_id)
+            },
+            |&device_id| {
+                read_audio_u32(
+                    device_id,
+                    K_AUDIO_DEVICE_PROPERTY_DEVICE_IS_RUNNING_SOMEWHERE,
+                )
+                .is_some_and(|running| running != 0)
+            },
+        )
     }
 
     fn read_cmio_u32(object_id: u32, selector: u32) -> Option<u32> {
@@ -1042,10 +1199,15 @@ mod macos_impl {
         let mut snapshot = MeetingSnapshot::default();
         let self_pid = i32::try_from(std::process::id()).unwrap_or(-1);
 
-        let process_list_supported = query_process_mic_list(self_pid, &mut snapshot);
-        if should_fallback_macos_input_devices(process_list_supported) {
-            query_physical_input_devices(&mut snapshot);
-        }
+        // CoreAudio sets `kAudioProcessPropertyIsRunningInput` for system audio taps and
+        // virtual-only inputs; gate on physical input hardware and per-process input devices.
+        let input_state = query_physical_input_device_state();
+        let process_list = if input_state == MacOsInputDeviceState::Idle {
+            None
+        } else {
+            query_process_mic_list(self_pid)
+        };
+        apply_macos_mic_detection(input_state, process_list.as_deref(), &mut snapshot);
         query_active_cameras(&mut snapshot);
         query_active_call_helpers(self_pid, &mut snapshot);
 
@@ -1975,7 +2137,280 @@ Sink Input #99
         assert!(!is_macos_excluded_camera_device(Some("FaceTime HD Camera")));
         assert!(!is_macos_excluded_camera_device(None));
 
-        assert!(!should_fallback_macos_input_devices(true));
-        assert!(should_fallback_macos_input_devices(false));
+        assert_eq!(
+            classify_macos_input_devices(None::<[u32; 0]>, |_| false, |_| true),
+            MacOsInputDeviceState::Unavailable
+        );
+        assert_eq!(
+            classify_macos_input_devices(Some([] as [u32; 0]), |_| false, |_| true),
+            MacOsInputDeviceState::Idle
+        );
+
+        // Output-only and excluded/virtual devices must never query `is_running`.
+        let mut queried_running = Vec::new();
+        let idle_state = classify_macos_input_devices(
+            Some([10u32, 20, 30, 40]),
+            |_| false,
+            |&id| {
+                queried_running.push(id);
+                true
+            },
+        );
+        assert_eq!(idle_state, MacOsInputDeviceState::Idle);
+        assert!(queried_running.is_empty());
+
+        // Idle physical mic returns Idle.
+        let all_idle = classify_macos_input_devices(Some([1u32]), |_| true, |_| false);
+        assert_eq!(all_idle, MacOsInputDeviceState::Idle);
+
+        // Short-circuits immediately when the first physical running mic is found.
+        let mut inspected = Vec::new();
+        let mut running_checks = Vec::new();
+        let running_state = classify_macos_input_devices(
+            Some([1u32, 2, 3]),
+            |&id| {
+                inspected.push(id);
+                true
+            },
+            |&id| {
+                running_checks.push(id);
+                id == 2
+            },
+        );
+        assert_eq!(running_state, MacOsInputDeviceState::RunningPhysical);
+        assert_eq!(inspected, vec![1, 2]);
+        assert_eq!(running_checks, vec![1, 2]);
+
+        // Aggregate device filtering: unreadable fails open, tap-only / virtual-only excluded.
+        assert!(!is_macos_aggregate_excluded(None::<[u32; 0]>, |_| false));
+        assert!(is_macos_aggregate_excluded(Some([] as [u32; 0]), |_| true));
+        assert!(is_macos_aggregate_excluded(Some([10u32, 20]), |_| false));
+        assert!(!is_macos_aggregate_excluded(Some([10u32, 20]), |&id| {
+            id == 20
+        }));
+
+        // Process input device binding classification.
+        assert_eq!(
+            classify_macos_process_input_binding(None::<[u32; 0]>, |_| false),
+            MacOsProcessInputBinding::Unknown
+        );
+        assert_eq!(
+            classify_macos_process_input_binding(Some([] as [u32; 0]), |_| false),
+            MacOsProcessInputBinding::NoInputDevice
+        );
+        assert_eq!(
+            classify_macos_process_input_binding(Some([1u32, 2]), |_| true),
+            MacOsProcessInputBinding::VirtualOnly
+        );
+        assert_eq!(
+            classify_macos_process_input_binding(Some([1u32, 2]), |&id| id == 1),
+            MacOsProcessInputBinding::Physical
+        );
+
+        let proc_entry = |excluded: bool, app_id: Option<&str>, binding| MacOsActiveInputProcess {
+            excluded,
+            app_id: app_id.map(str::to_owned),
+            binding,
+        };
+
+        // Idle physical mic suppresses even a non-excluded physical process entry.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::Idle,
+            Some(&[proc_entry(
+                false,
+                Some("Zoom"),
+                MacOsProcessInputBinding::Physical,
+            )]),
+            &mut snap,
+        );
+        assert!(!snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        // Duplex headset playing music (RunningPhysical) with process tap (NoInputDevice).
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::RunningPhysical,
+            Some(&[proc_entry(
+                false,
+                Some("CleanShot"),
+                MacOsProcessInputBinding::NoInputDevice,
+            )]),
+            &mut snap,
+        );
+        assert!(!snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        // Duplex playback with virtual-only consumer and no physical process.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::RunningPhysical,
+            Some(&[proc_entry(
+                false,
+                Some("BlackHoleApp"),
+                MacOsProcessInputBinding::VirtualOnly,
+            )]),
+            &mut snap,
+        );
+        assert!(!snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        // Excluded physical mic wrapper (Krisp) + non-excluded virtual consumer (Zoom).
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::RunningPhysical,
+            Some(&[
+                proc_entry(true, Some("Krisp"), MacOsProcessInputBinding::Physical),
+                proc_entry(false, Some("Zoom"), MacOsProcessInputBinding::VirtualOnly),
+            ]),
+            &mut snap,
+        );
+        assert!(snap.detected);
+        assert_eq!(snap.app_names, vec!["Zoom"]);
+
+        // Real call mixed with unexcluded tap and excluded UI daemon does not pollute app_names.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::RunningPhysical,
+            Some(&[
+                proc_entry(false, Some("Zoom"), MacOsProcessInputBinding::Physical),
+                proc_entry(
+                    false,
+                    Some("CleanShot"),
+                    MacOsProcessInputBinding::NoInputDevice,
+                ),
+                proc_entry(
+                    true,
+                    Some("MediaRemoteUIService"),
+                    MacOsProcessInputBinding::NoInputDevice,
+                ),
+            ]),
+            &mut snap,
+        );
+        assert!(snap.detected);
+        assert_eq!(snap.app_names, vec!["Zoom"]);
+
+        // Excluded physical mic user only does not trigger fallback.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::RunningPhysical,
+            Some(&[proc_entry(
+                true,
+                Some("Audacity"),
+                MacOsProcessInputBinding::Physical,
+            )]),
+            &mut snap,
+        );
+        assert!(!snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        // Unknown binding on non-excluded app is accepted fail-open.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::RunningPhysical,
+            Some(&[proc_entry(
+                false,
+                Some("Zoom"),
+                MacOsProcessInputBinding::Unknown,
+            )]),
+            &mut snap,
+        );
+        assert!(snap.detected);
+        assert_eq!(snap.app_names, vec!["Zoom"]);
+
+        // Anonymous physical process marks detected without app name.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::RunningPhysical,
+            Some(&[proc_entry(false, None, MacOsProcessInputBinding::Physical)]),
+            &mut snap,
+        );
+        assert!(snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        // Duplex playback on macOS 14.2+ with zero active input processes must not trigger.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(MacOsInputDeviceState::RunningPhysical, Some(&[]), &mut snap);
+        assert!(!snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        // Excluded process with Unknown binding does not trigger.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::RunningPhysical,
+            Some(&[proc_entry(
+                true,
+                Some("Audacity"),
+                MacOsProcessInputBinding::Unknown,
+            )]),
+            &mut snap,
+        );
+        assert!(!snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        // Whitespace-only app_id still marks detected without pushing an empty name.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::RunningPhysical,
+            Some(&[proc_entry(
+                false,
+                Some("   "),
+                MacOsProcessInputBinding::Physical,
+            )]),
+            &mut snap,
+        );
+        assert!(snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        // macOS < 14.2 fallback when physical mic runs and process list is unavailable.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(MacOsInputDeviceState::RunningPhysical, None, &mut snap);
+        assert!(snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        // Unavailable device list still trusts bound processes and rejects empty-device taps or virtual-only.
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::Unavailable,
+            Some(&[proc_entry(
+                false,
+                Some("Zoom"),
+                MacOsProcessInputBinding::Physical,
+            )]),
+            &mut snap,
+        );
+        assert!(snap.detected);
+        assert_eq!(snap.app_names, vec!["Zoom"]);
+
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::Unavailable,
+            Some(&[proc_entry(
+                false,
+                Some("BlackHoleApp"),
+                MacOsProcessInputBinding::VirtualOnly,
+            )]),
+            &mut snap,
+        );
+        assert!(!snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(
+            MacOsInputDeviceState::Unavailable,
+            Some(&[proc_entry(
+                false,
+                Some("Tap"),
+                MacOsProcessInputBinding::NoInputDevice,
+            )]),
+            &mut snap,
+        );
+        assert!(!snap.detected);
+        assert!(snap.app_names.is_empty());
+
+        let mut snap = MeetingSnapshot::default();
+        apply_macos_mic_detection(MacOsInputDeviceState::Unavailable, None, &mut snap);
+        assert!(!snap.detected);
+        assert!(snap.app_names.is_empty());
     }
 }

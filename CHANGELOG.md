@@ -10,6 +10,7 @@ All notable changes to Safe Your Eyes are recorded in this file.
 
 ### Fixed
 
+- macOS smart meeting detection: gate CoreAudio per-process input checks on active non-virtual physical microphones, filter per-process input bindings via `kAudioProcessPropertyDevices` (preventing false positives on duplex headsets/DACs and system audio taps), and exclude macOS system audio/capture UI daemons (such as `MediaRemoteUIService`, `screencaptureui`, and `replayd`).
 - Settings: open the About & Support tab without a delay by rendering the support QR code as one image instead of one view per module.
 
 ## [0.9.0] - 2026-12-04

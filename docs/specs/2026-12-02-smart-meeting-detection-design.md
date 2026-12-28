@@ -51,7 +51,7 @@ Mỗi khái niệm dùng một tên gọi duy nhất xuyên suốt tài liệu n
 
 Tách logic phân loại cuộc họp sang `crates/sye-core/src/meeting.rs` để giữ `policies.rs` gọn và kiểm thử độc lập:
 
-- `is_excluded_meeting_process(name: Option<&str>) -> bool`: chuẩn hóa tên về chữ thường, loại bỏ phần mở rộng `.exe`, và trả về `true` cho các tiến trình nền, bộ xử lý DSP hoặc ứng dụng thu âm không phải cuộc gọi gồm `siri`, `sirincservice`, `corespeechd`, `speechrecognition`, `com.apple.speechrecognitioncore`, `dictation`, `voicememos`, `com.apple.voicememos`, `audacity`, `garageband`, `logic pro`, `obs`, `obs64`, `krisp`, `voicemeeter`, `voicemeeterpro`, `voicemeeter8`, `nvidia broadcast`, `coreaudiod`, `audiomxd`, `pavucontrol`, `gnome-control-center`, `pulseaudio`, `pipewire`, `wireplumber`, `easyeffects`, `pulseeffects`, `cava`.
+- `is_excluded_meeting_process(name: Option<&str>) -> bool`: chuẩn hóa tên về chữ thường, loại bỏ phần mở rộng `.exe`, và trả về `true` cho các tiến trình nền, bộ xử lý DSP hoặc ứng dụng thu âm không phải cuộc gọi gồm `siri`, `com.apple.siri`, `sirincservice`, `com.apple.sirincservice`, `corespeechd`, `com.apple.corespeech`, `com.apple.corespeechd`, `assistantd`, `com.apple.assistantd`, `speechrecognition`, `com.apple.speechrecognitioncore`, `dictation`, `voicememos`, `com.apple.voicememos`, `audacity`, `garageband`, `logic pro`, `obs`, `obs64`, `krisp`, `voicemeeter`, `voicemeeterpro`, `voicemeeter8`, `nvidia broadcast`, `coreaudiod`, `com.apple.audio.coreaudiod`, `audiomxd`, `com.apple.audiomxd`, `mediaremoteui`, `com.apple.mediaremoteui`, `mediaremoteuiservice`, `com.apple.mediaremoteuiservice`, `mediaremoted`, `com.apple.mediaremoted`, `controlcenter`, `com.apple.controlcenter`, `screencaptureui`, `com.apple.screencaptureui`, `replayd`, `com.apple.replayd`, `pavucontrol`, `gnome-control-center`, `pulseaudio`, `pipewire`, `wireplumber`, `easyeffects`, `pulseeffects`, `cava`.
 - `is_excluded_virtual_device(name: &str) -> bool`: chuẩn hóa chữ thường và trả về `true` cho các thiết bị âm thanh hoặc camera ảo thường chạy ngầm gồm `blackhole`, `loopback`, `soundflower`, `vb-cable`, `cable output`, `cable input`, `virtual audio`, `obs virtual camera`, `obs-camera`, `krisp`, `ndi video`, `mmhmm`, `snap camera`, `zoomaudiodevice`, `teams audio`, `background music`, `existential audio`, `screaming bee`.
 - `is_known_communication_app(name: Option<&str>) -> bool`: nhận diện ứng dụng họp và gọi điện chuyên dụng gồm `zoom`, `cphost`, `cpthost`, `ms-teams`, `ms-teams_modulehost`, `teams`, `teams-for-linux`, `webex`, `ciscocollabhost`, `slack`, `discord`, `discordptb`, `discordcanary`, `zalo`, `telegram`, `whatsapp`, `skype`, `facetime`, `lark`, `feishu`, `viber`, `signal`, `element`, `gotomeeting`, `ringcentral`, `bluejeans`, `chime`, `amazon chime`, `line`, `kakaotalk`, `wechat`, `messenger`.
 - `call_helper_owner_app(name: Option<&str>) -> Option<&'static str>` và `is_active_call_helper_process(name: Option<&str>) -> bool`: nhận diện tiến trình phụ chỉ xuất hiện khi người dùng đang trong cuộc gọi hoặc đang chia sẻ màn hình và ánh xạ về ứng dụng mẹ (`cpthost` ánh xạ về `zoom`), không khớp các ứng dụng chat chỉ mở nền.
@@ -89,8 +89,25 @@ Tách toàn bộ logic truy vấn hệ điều hành cho cuộc họp vào `crat
 
 macOS dùng FFI tối giản gọi trực tiếp `CoreAudio.framework` và `CoreMediaIO.framework` mà không thêm crate mới:
 
-1. **Tầng 1 — Micro theo tiến trình (macOS 14.2 trở lên)**: đọc `kAudioHardwarePropertyProcessObjectList`, kiểm tra `kAudioProcessPropertyIsRunningInput`, và đọc `kAudioProcessPropertyBundleID` cùng `kAudioProcessPropertyPID` (giải phóng `CFStringRef` sau khi đọc). Bỏ qua chính tiến trình daemon hiện tại và các tiến trình khớp `is_excluded_meeting_process`. Nếu hệ điều hành hỗ trợ `kAudioHardwarePropertyProcessObjectList`, macOS bỏ qua Tầng 2 để tránh báo nhầm từ tiến trình bị loại trừ.
-2. **Tầng 2 — Micro theo thiết bị vật lý (fallback cho macOS cũ hơn 14.2)**: đọc `kAudioHardwarePropertyDevices` có kênh đầu vào, bỏ qua thiết bị có transport type là `kAudioDeviceTransportTypeVirtual` hoặc khớp `is_excluded_virtual_device`, và kiểm tra `kAudioDevicePropertyDeviceIsRunningSomewhere`.
+Trước khi chạy Tầng 1 và Tầng 2, macOS kiểm tra cổng micro vật lý theo các bước sau:
+
+- Đọc `kAudioHardwarePropertyDevices` và giữ thiết bị có kênh đầu vào.
+- Bỏ qua thiết bị ảo theo `kAudioDeviceTransportTypeVirtual` hoặc `is_excluded_virtual_device`.
+- Với thiết bị gộp (`kAudioDeviceTransportTypeAggregate`, `kAudioDeviceTransportTypeAutoAggregate`), đọc `kAudioAggregateDevicePropertyActiveSubDeviceList`.
+- Coi thiết bị gộp không chứa sub-device micro vật lý là thiết bị ảo.
+- Giữ thiết bị gộp khi không đọc được danh sách sub-device. Ví dụ: private aggregate của VoiceProcessingIO.
+- Đọc `kAudioDevicePropertyDeviceIsRunningSomewhere` trên từng micro vật lý.
+
+Khi mọi micro vật lý đều rảnh, macOS bỏ qua cả Tầng 1 và Tầng 2.
+
+1. **Tầng 1 — Micro theo tiến trình (macOS 14.2 trở lên)**:
+   - Đọc `kAudioHardwarePropertyProcessObjectList` và lọc các tiến trình có `kAudioProcessPropertyIsRunningInput` khác `0`.
+   - Đọc `kAudioProcessPropertyPID` và bỏ qua chính tiến trình daemon hiện tại.
+   - Đọc `kAudioProcessPropertyBundleID` cùng tên tiến trình (giải phóng `CFStringRef` sau khi đọc) để đánh dấu các tiến trình khớp `is_excluded_meeting_process`.
+   - Đọc `kAudioProcessPropertyDevices` ở scope đầu vào để loại bỏ process tap có danh sách rỗng.
+   - Loại bỏ tiến trình chỉ gắn thiết bị ảo khi không có tiến trình nào giữ thiết bị vật lý.
+   - Giữ tiến trình chỉ gắn thiết bị ảo khi một tiến trình khác giữ thiết bị vật lý. Ví dụ: Krisp đi kèm Zoom.
+2. **Tầng 2 — Fallback theo thiết bị vật lý (macOS cũ hơn 14.2)**: khi có micro vật lý đang chạy và hệ điều hành không hỗ trợ `kAudioHardwarePropertyProcessObjectList`, macOS đánh dấu phát hiện cuộc họp trực tiếp từ kết quả cổng micro vật lý.
 3. **Tầng 3 — Camera (mọi phiên bản macOS)**: đọc `kCMIOHardwarePropertyDevices`, bỏ qua thiết bị khớp `is_excluded_virtual_device`, và kiểm tra `kCMIODevicePropertyDeviceIsRunningSomewhere`.
 4. **Tầng 4 — Tiến trình phụ cuộc gọi**: duyệt `NSWorkspace.sharedWorkspace.runningApplications` để khớp `is_active_call_helper_process`.
 
